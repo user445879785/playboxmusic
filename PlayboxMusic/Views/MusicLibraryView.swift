@@ -15,6 +15,8 @@ struct MusicLibraryView: View {
     @State private var chip: LibraryFilter?
     @State private var sortByName = false
     @State private var newRules: RulePlaylist?
+    @State private var importingPlaylist = false
+    @Environment(\.soulseek) private var soulseek
 
     /// Pages reached from the + menu.
     enum Tool: Hashable { case duplicates }
@@ -108,6 +110,9 @@ struct MusicLibraryView: View {
                     Button { newRules = RulePlaylist() } label: {
                         Label("New Smart Playlist", systemImage: "gearshape.2")
                     }
+                    Button { importingPlaylist = true } label: {
+                        Label("Import Playlist", systemImage: "list.bullet.clipboard")
+                    }
                     NavigationLink(value: Tool.duplicates) {
                         Label("Find Duplicates", systemImage: "square.on.square")
                     }
@@ -158,6 +163,11 @@ struct MusicLibraryView: View {
             switch tool {
             case .duplicates: DuplicatesView()
             }
+        }
+        .sheet(isPresented: $importingPlaylist) {
+            ImportPlaylistView()
+                .environmentObject(library)
+                .soulseekObjects(soulseek)
         }
         .sheet(item: $newRules) { playlist in
             RulePlaylistEditor(playlist: playlist).environmentObject(library)
@@ -246,7 +256,8 @@ struct MusicLibraryView: View {
                 let tracks = library.tracks(in: playlist)
                 rest.append(LibraryEntry(id: playlist.id.uuidString, title: playlist.name,
                                          subtitle: "Playlist • " + songs(tracks.count),
-                                         cover: .tracks(tracks), link: .playlist(playlist.id), date: playlist.created))
+                                         cover: library.coverURL(for: playlist).map { LibraryEntry.Cover.file($0) } ?? LibraryEntry.Cover.tracks(tracks),
+                                         link: .playlist(playlist.id), date: playlist.created))
             }
             for rules in library.rulePlaylists {
                 let count = library.quickTracks(for: rules).count

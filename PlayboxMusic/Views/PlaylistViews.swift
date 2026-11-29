@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 /// Library › Playlists: make a new one or open one you made.
@@ -40,7 +41,7 @@ private struct PlaylistRow: View {
     var body: some View {
         let tracks = library.tracks(in: playlist)
         HStack(spacing: 12) {
-            PlaylistCover(tracks: tracks, size: 46)
+            PlaylistArt(playlist: playlist, tracks: tracks, size: 46)
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text("\(tracks.count) song\(tracks.count == 1 ? "" : "s")")
@@ -95,6 +96,8 @@ struct PlaylistView: View {
     @State private var editing: TransitionPair?
     @State private var filter: String?
     @State private var labels: [URL: Set<String>] = [:]
+    @State private var pickingPhoto = false
+    @State private var photo: PhotosPickerItem?
 
     private var playlist: Playlist? { library.playlists.first { $0.id == id } }
 
@@ -108,6 +111,13 @@ struct PlaylistView: View {
             }
             let tracks = entries.map { $0.element }
             List {
+                if let cover = library.coverURL(for: playlist) {
+                    CoverFile(url: cover, size: 220)
+                        .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
                 CollectionHeader(title: playlist.name, tracks: tracks)
                 SongFilterBar(tracks: all, selected: $filter, labels: $labels)
                 Section {
@@ -194,6 +204,7 @@ struct PlaylistView: View {
                             name = playlist.name
                             renaming = true
                         } label: { Label("Rename", systemImage: "pencil") }
+                        PlaylistCoverMenu(playlist: playlist) { pickingPhoto = true }
                         Button(role: .destructive) {
                             library.deletePlaylist(id)
                             dismiss()
@@ -203,6 +214,12 @@ struct PlaylistView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { EditButton() }
+            }
+            .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+            .task(id: photo) {
+                guard let photo, let data = try? await photo.loadTransferable(type: Data.self) else { return }
+                library.setCover(data, for: id)
+                self.photo = nil
             }
             .alert("Rename Playlist", isPresented: $renaming) {
                 TextField("Name", text: $name)

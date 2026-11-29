@@ -59,6 +59,8 @@ struct MusicAccountView: View {
 
             UpdatesSection()
 
+            BackupSection()
+
             Section("Status") {
                 LabeledContent("Server", value: statusText)
                 if let port = client.listenPort {

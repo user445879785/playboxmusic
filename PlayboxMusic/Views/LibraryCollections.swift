@@ -29,6 +29,7 @@ struct LibraryEntry: Identifiable {
         case tracks([Track])
         case symbol(String)
         case artist(Track?)
+        case file(URL)
     }
 
     let id: String
@@ -67,6 +68,8 @@ struct LibraryEntryRow: View {
         switch entry.cover {
         case .tracks(let tracks):
             PlaylistCover(tracks: tracks, size: 64)
+        case .file(let url):
+            CoverFile(url: url, size: 64)
         case .symbol(let symbol):
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(LinearGradient(colors: [Color.brand, Color.brand.opacity(0.35)],

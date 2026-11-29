@@ -40,6 +40,8 @@ struct Playlist: Codable, Identifiable, Hashable {
     var name: String
     var items: [String]
     var created: Date
+    /// A cover you chose or generated: a file name in Music/.covers.
+    var cover: String? = nil
 }
 
 /// One listen, for listening stats: the song's key, when, and how long it is.
@@ -653,6 +655,212 @@ final class MusicLibrary: ObservableObject {
             let lossless: Set<String> = ["FLAC", "ALAC", "WAV", "AIF", "AIFF", "APE", "WV"]
             return pool.filter { lossless.contains($0.fileExtension) }
         }
+    }
+
+    // MARK: Playlist covers
+
+    private var coversFolder: URL { root.appendingPathComponent(".covers", isDirectory: true) }
+
+    func coverURL(for playlist: Playlist) -> URL? {
+        guard let name = playlist.cover else { return nil }
+        let url = coversFolder.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Sets a playlist's cover from image data, or removes it with nil.
+    func setCover(_ data: Data?, for id: UUID) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        if let old = playlists[index].cover { try? FileManager.default.removeItem(at: coversFolder.appendingPathComponent(old)) }
+        playlists[index].cover = nil
+        if let data, let image = UIImage(data: data) {
+            try? FileManager.default.createDirectory(at: coversFolder, withIntermediateDirectories: true)
+            let name = "playlist-" + UUID().uuidString + ".jpg"
+            let square = Self.square(image, side: 1000)
+            if let jpeg = square.jpegData(compressionQuality: 0.88),
+               (try? jpeg.write(to: coversFolder.appendingPathComponent(name), options: .atomic)) != nil {
+                playlists[index].cover = name
+            }
+        }
+        savePlaylists()
+    }
+
+    /// A cover drawn from the playlist's name on a gradient of the accent colour.
+    func generateCover(for id: UUID) {
+        guard let playlist = playlists.first(where: { $0.id == id }) else { return }
+        let side: CGFloat = 1000
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+        Appearance.shared.accentUIColor.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+        // A different but related shade for each playlist.
+        let shift = CGFloat(abs(playlist.id.hashValue % 100)) / 400
+        let top = UIColor(hue: (hue + shift).truncatingRemainder(dividingBy: 1), saturation: max(0.45, saturation),
+                          brightness: max(0.7, brightness), alpha: 1)
+        let bottom = UIColor(hue: (hue + shift + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.8,
+                             brightness: 0.25, alpha: 1)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { context in
+            let colours = [top.cgColor, bottom.cgColor] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colours, locations: [0, 1]) {
+                context.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: side, y: side), options: [])
+            }
+            let style = NSMutableParagraphStyle()
+            style.alignment = .left
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 120, weight: .heavy),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: style
+            ]
+            let text = playlist.name as NSString
+            text.draw(with: CGRect(x: 70, y: side - 470, width: side - 140, height: 400),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes, context: nil)
+        }
+        setCover(image.jpegData(compressionQuality: 0.9), for: id)
+    }
+
+    private static func square(_ image: UIImage, side: CGFloat) -> UIImage {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return image }
+        let scale = max(side / size.width, side / size.height)
+        let drawn = CGSize(width: size.width * scale, height: size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+            image.draw(in: CGRect(x: (side - drawn.width) / 2, y: (side - drawn.height) / 2,
+                                  width: drawn.width, height: drawn.height))
+        }
+    }
+
+    // MARK: Importing playlists
+
+    /// The song a line such as "Artist - Title", "Title by Artist" or a
+    /// file path names, if it is in the library.
+    func match(_ line: String) -> Track? {
+        let raw = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        let stem = (raw.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+        let text = SlskAudio.extensions.contains((stem as NSString).pathExtension.lowercased())
+            ? (stem as NSString).deletingPathExtension : raw
+        func fold(_ value: String) -> String { MusicText.clean(value).lowercased() }
+        var pairs: [(artist: String?, title: String)] = []
+        for separator in [" - ", " – ", " — "] where text.contains(separator) {
+            let parts = text.components(separatedBy: separator)
+            if parts.count >= 2 {
+                pairs.append((parts[0], parts.dropFirst().joined(separator: separator)))
+                pairs.append((parts.last, parts.dropLast().joined(separator: separator)))
+            }
+        }
+        if let range = text.range(of: " by ", options: .caseInsensitive) {
+            pairs.append((String(text[range.upperBound...]), String(text[..<range.lowerBound])))
+        }
+        pairs.append((nil, text))
+        let rows = tracks.map { track in
+            (track: track, title: fold(title(of: track)), artist: fold(meta(for: track)?.artist ?? ""), file: fold(track.title))
+        }
+        func artistFits(_ wanted: String, _ found: String) -> Bool {
+            wanted.isEmpty || found.isEmpty || found == wanted || found.contains(wanted) || wanted.contains(found)
+        }
+        // Exact titles first, then titles that contain each other (only
+        // when both sides name the artist, to avoid wrong guesses).
+        for pair in pairs {
+            let title = fold(pair.title)
+            let artist = pair.artist.map(fold) ?? ""
+            guard !title.isEmpty else { continue }
+            if let hit = rows.first(where: { $0.title == title && artistFits(artist, $0.artist) }) { return hit.track }
+        }
+        for pair in pairs {
+            let title = fold(pair.title)
+            let artist = pair.artist.map(fold) ?? ""
+            guard title.count > 3, !artist.isEmpty else { continue }
+            if let hit = rows.first(where: { row in
+                row.title.count > 3 && !row.artist.isEmpty && artistFits(artist, row.artist)
+                    && (row.title.contains(title) || title.contains(row.title))
+            }) { return hit.track }
+        }
+        // A file name that matches one in the library.
+        let file = fold(text)
+        return rows.first { $0.file == file }?.track
+    }
+
+    // MARK: Backup
+
+    /// Settings saved with a backup (everything except sign-in details).
+    private static let backupPrefixes = ["mix.", "appearance.", "effects.", "autoeq.", "eq.", "music.", "search.",
+                                         "lyrics.", "cues.", "addons.", "dock."]
+
+    private struct Backup: Codable {
+        var version = 1
+        var created = Date()
+        var playlists: [Playlist]
+        var rules: [RulePlaylist]
+        var metadata: [String: TrackMeta]
+        var plays: [String: PlayStat]
+        var history: [ListenEvent]
+        var favourites: [String]
+        var snoozed: [String: Double]
+        var hidden: [String]
+        var settings: Data?
+    }
+
+    /// Everything you made in Playbox, as one file: playlists, smart
+    /// playlists, details, stars, snoozes, play counts and settings.
+    func backupData() -> Data? {
+        let defaults = UserDefaults.standard.dictionaryRepresentation().filter { key, _ in
+            Self.backupPrefixes.contains { key.hasPrefix($0) }
+        }
+        let settings = try? PropertyListSerialization.data(fromPropertyList: defaults, format: .binary, options: 0)
+        let backup = Backup(playlists: playlists, rules: rulePlaylists, metadata: metadata, plays: plays,
+                            history: history, favourites: Array(favourites), snoozed: snoozed,
+                            hidden: Array(hidden), settings: settings)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try? encoder.encode(backup)
+    }
+
+    /// Puts a backup back. Playlists and details are merged with what is
+    /// here; settings take effect the next time the app opens.
+    @discardableResult
+    func restore(from data: Data) -> Bool {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let backup = try? decoder.decode(Backup.self, from: data) else { return false }
+        var mergedPlaylists = playlists
+        for playlist in backup.playlists where !mergedPlaylists.contains(where: { $0.id == playlist.id }) {
+            var copy = playlist
+            if let cover = copy.cover, !FileManager.default.fileExists(atPath: coversFolder.appendingPathComponent(cover).path) {
+                copy.cover = nil
+            }
+            mergedPlaylists.append(copy)
+        }
+        playlists = mergedPlaylists
+        savePlaylists()
+        for rules in backup.rules where !rulePlaylists.contains(where: { $0.id == rules.id }) {
+            rulePlaylists.append(rules)
+        }
+        saveRules()
+        metadata = metadata.merging(backup.metadata) { current, _ in current }
+        saveNow()
+        for (key, stat) in backup.plays {
+            let current = plays[key]
+            if current == nil || (current?.count ?? 0) < stat.count { plays[key] = stat }
+        }
+        let known = Set(history.map { "\($0.key)|\($0.at)" })
+        history = (history + backup.history.filter { !known.contains("\($0.key)|\($0.at)") }).sorted { $0.at < $1.at }
+        let snapshotPlays = plays, playsFile = playsURL, events = history, historyFile = historyURL
+        disk.async {
+            if let data = try? JSONEncoder().encode(snapshotPlays) { try? data.write(to: playsFile, options: .atomic) }
+            if let data = try? JSONEncoder().encode(events) { try? data.write(to: historyFile, options: .atomic) }
+        }
+        favourites.formUnion(backup.favourites)
+        UserDefaults.standard.set(Array(favourites), forKey: "music.favourites")
+        snoozed.merge(backup.snoozed) { current, _ in current }
+        UserDefaults.standard.set(snoozed, forKey: "music.snoozed")
+        hidden.formUnion(backup.hidden)
+        UserDefaults.standard.set(Array(hidden), forKey: "music.hidden")
+        if let settings = backup.settings,
+           let values = try? PropertyListSerialization.propertyList(from: settings, format: nil) as? [String: Any] {
+            // Library lists merged above are not overwritten by older copies.
+            let skip: Set<String> = ["music.favourites", "music.snoozed", "music.hidden"]
+            for (key, value) in values where !skip.contains(key) { UserDefaults.standard.set(value, forKey: key) }
+        }
+        return true
     }
 
     // MARK: Rule playlists
