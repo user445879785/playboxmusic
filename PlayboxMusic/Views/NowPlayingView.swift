@@ -24,7 +24,7 @@ struct NowPlayingView: View {
     @State private var lyricsLoading = false
 
     enum Sheet: String, Identifiable {
-        case queue, mix, equalizer, album
+        case queue, mix, equalizer, effects, album
         var id: String { rawValue }
     }
 
@@ -113,6 +113,7 @@ struct NowPlayingView: View {
                         .presentationDetents([.medium, .large])
                     }
                 case .equalizer: EqualizerView()
+                case .effects: SoundEffectsView()
                 case .album: AlbumLookupView(meta: player.currentMeta, fallbackTitle: player.title)
                 }
             }
@@ -309,6 +310,8 @@ struct NowPlayingView: View {
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel("Equalizer")
+            Spacer()
+            EffectsButton(effects: player.effects) { sheet = .effects }
             Spacer()
             Button { sheet = .mix } label: {
                 Image(systemName: "slider.horizontal.3")
@@ -1117,5 +1120,22 @@ private struct TopBarIcon: View {
             .background(.white.opacity(0.14), in: Circle())
             .frame(width: 44, height: 44)
             .contentShape(Circle())
+    }
+}
+
+/// Opens Speed & Reverb; lit while a speed or reverb is on.
+private struct EffectsButton: View {
+    @ObservedObject var effects: SoundEffects
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: effects.isOn ? "dial.high.fill" : "dial.medium")
+                .foregroundStyle(effects.isOn ? Color.brand : .white.opacity(0.75))
+                .frame(width: 44, height: 44)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .accessibilityLabel("Speed and reverb")
+        .accessibilityValue(effects.isOn ? (effects.preset?.rawValue ?? "Custom") : "Off")
     }
 }

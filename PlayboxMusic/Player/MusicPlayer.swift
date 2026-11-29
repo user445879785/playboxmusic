@@ -319,13 +319,15 @@ final class PlaybackClock: ObservableObject {
     /// are paused know to look again.
     @Published fileprivate(set) var jumps = 0
     fileprivate(set) var updatedAt = Date()
+    /// Song seconds per real second (Speed & Reverb), for smooth drawing.
+    fileprivate(set) var rate: Double = 1
 
     var progress: Double { duration > 0 ? min(max(elapsed / duration, 0), 1) : 0 }
 
     /// Smooth position between 50 ms updates, for 120 Hz drawing.
     func elapsed(at date: Date) -> Double {
         guard running else { return elapsed }
-        return min(duration, elapsed + date.timeIntervalSince(updatedAt))
+        return min(duration, elapsed + date.timeIntervalSince(updatedAt) * rate)
     }
 
     fileprivate func set(elapsed: Double, duration: Double, running: Bool, jumped: Bool = false) {
@@ -388,10 +390,17 @@ final class MusicPlayer: ObservableObject {
     let mix = MixSettings()
     let equalizer = EqualizerSettings()
     let headphones = HeadphoneMonitor()
+    let effects = SoundEffects()
 
     private let engine = AVAudioEngine()
     private let bus = AVAudioMixerNode()
     private let eq = AVAudioUnitEQ(numberOfBands: 10)
+    /// Speed & Reverb: a record-player speed change (pitch follows), a
+    /// tempo change that keeps the pitch, and a reverb, after the EQ.
+    private let varispeed = AVAudioUnitVarispeed()
+    private let stretch = AVAudioUnitTimePitch()
+    private let reverb = AVAudioUnitReverb()
+    private var reverbRoom: SoundEffects.Room?
     private let decks = [AudioDeck(), AudioDeck()]
     private var active = 0
     private var vlc: VLCMediaPlayer?
@@ -419,6 +428,10 @@ final class MusicPlayer: ObservableObject {
     private var otherDeck: AudioDeck { decks[1 - active] }
 
     var progress: Double { clock.progress }
+    /// Song seconds per real second from Speed & Reverb.
+    private var speed: Double { effects.rate }
+    /// True while a file plays through VLC (no mixing, EQ or reverb).
+    var usesFallbackPlayer: Bool { vlc != nil }
     var hasNext: Bool { index + 1 < queue.count || repeatMode == .all }
     var upcoming: Track? { index + 1 < queue.count ? queue[index + 1] : nil }
     var isLossless: Bool {
@@ -429,9 +442,13 @@ final class MusicPlayer: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         engine.attach(bus)
         engine.attach(eq)
+        [varispeed, stretch, reverb].forEach(engine.attach)
         decks.forEach { $0.attach(to: engine, output: bus) }
-        engine.connect(bus, to: eq, format: nil)
-        engine.connect(eq, to: engine.mainMixerNode, format: nil)
+        engine.connect(bus, to: varispeed, format: nil)
+        engine.connect(varispeed, to: stretch, format: nil)
+        engine.connect(stretch, to: eq, format: nil)
+        engine.connect(eq, to: reverb, format: nil)
+        engine.connect(reverb, to: engine.mainMixerNode, format: nil)
         for (band, frequency) in zip(eq.bands, EqualizerSettings.frequencies) {
             band.filterType = .parametric
             band.frequency = frequency
@@ -439,6 +456,10 @@ final class MusicPlayer: ObservableObject {
             band.bypass = false
         }
         applyEqualizer()
+        applyEffects()
+        effects.objectWillChange
+            .sink { [weak self] in Task { @MainActor in self?.effectsChanged() } }
+            .store(in: &cancellables)
         equalizer.objectWillChange
             .sink { [weak self] in Task { @MainActor in self?.applyEqualizer() } }
             .store(in: &cancellables)
@@ -874,6 +895,7 @@ final class MusicPlayer: ObservableObject {
         let player = VLCMediaPlayer()
         player.media = media
         player.play()
+        player.rate = Float(speed)
         vlc = player
         vlcStarted = false
         return true
@@ -996,13 +1018,14 @@ final class MusicPlayer: ObservableObject {
         // "now": timers run tens of milliseconds late, enough to hear two
         // kick drums land apart. `ahead` is how long until the blend point
         // (negative if playback is already past it, after a seek).
-        let rate = Double(max(0.5, deck.timePitch.rate))
+        // Positions are in song seconds; the clock runs in real ones.
+        let rate = Double(max(0.5, deck.timePitch.rate)) * speed
         let ahead = (plan.mixStart - deck.currentTime) / rate
         let late = max(0, -ahead)
         mixStartedAt = Date().addingTimeInterval(ahead)
         // Where the next song should be by now; below zero it hasn't started
         // yet (pushed later than the blend) and waits that long.
-        let inRate = Double(max(0.25, plan.inRate))
+        let inRate = Double(max(0.25, plan.inRate)) * speed
         let from = plan.entry + late * inRate
         let wait = max(0, ahead) + max(0, -from) / inRate
         let when = wait > 0.02
@@ -1018,7 +1041,7 @@ final class MusicPlayer: ObservableObject {
 
     private func advanceMix(now: Date) {
         guard let plan = mixPlan, let started = mixStartedAt else { return }
-        let since = now.timeIntervalSince(started)
+        let since = now.timeIntervalSince(started) * speed
         let t = plan.length > 0 ? since / plan.length : (since >= 0 ? 1 : 0)
         if !plan.isGapless {
             applyAutomation(plan, at: t)
@@ -1091,7 +1114,7 @@ final class MusicPlayer: ObservableObject {
             if t >= 1 { rateRestore = nil }
         }
         if mixPlan == nil, !userPaused, sleepTimer != .endOfSong, let plan = nextPlan, vlc == nil,
-           deck.isActive, deck.currentTime >= plan.mixStart - Self.mixLead {
+           deck.isActive, deck.currentTime >= plan.mixStart - Self.mixLead * speed {
             nextPlan = nil
             beginMix(plan)
         }
@@ -1105,6 +1128,7 @@ final class MusicPlayer: ObservableObject {
 
     private func refresh() {
         // Assign only on change: every @Published write redraws its observers.
+        clock.rate = speed
         if let vlc {
             let playing = vlc.isPlaying
             let changed = isPlaying != playing
@@ -1131,6 +1155,45 @@ final class MusicPlayer: ObservableObject {
             clock.set(elapsed: deck.currentTime, duration: deck.duration, running: playing)
             if changed { updateNowPlaying() }
         }
+    }
+
+    // MARK: Speed & Reverb
+
+    private func effectsChanged() {
+        // A blend in progress was timed for the old speed: plan it again.
+        if mixPlan != nil {
+            cancelMix()
+            preparePlan()
+        }
+        applyEffects()
+        refresh()
+        updateNowPlaying()
+    }
+
+    private func applyEffects() {
+        let rate = Float(speed)
+        let changed = abs(rate - 1) > 0.001
+        if effects.keepPitch {
+            varispeed.rate = 1
+            varispeed.bypass = true
+            stretch.pitch = 0
+            stretch.rate = rate
+            stretch.bypass = !changed
+        } else {
+            stretch.rate = 1
+            stretch.pitch = 0
+            stretch.bypass = true
+            varispeed.rate = rate
+            varispeed.bypass = !changed
+        }
+        if reverbRoom != effects.room {
+            reverb.loadFactoryPreset(effects.room.preset)
+            reverbRoom = effects.room
+        }
+        // Up to 60 % wet: more than that washes the song away.
+        reverb.wetDryMix = Float(effects.wet * 60)
+        reverb.bypass = effects.wet < 0.005
+        vlc?.rate = rate
     }
 
     // MARK: Equalizer
@@ -1225,7 +1288,8 @@ final class MusicPlayer: ObservableObject {
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: clock.elapsed(at: Date()),
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? speed : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
             MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count
         ]
