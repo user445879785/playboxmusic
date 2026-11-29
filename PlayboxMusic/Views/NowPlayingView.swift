@@ -348,7 +348,7 @@ struct NowPlayingView: View {
         case .off: return "Sleep Timer"
         case .endOfSong: return "Sleep Timer · End of Song"
         case .until(let end):
-            return "Sleep Timer · \(max(1, Int((end.timeIntervalSinceNow / 60).rounded(.up)))) min"
+            return "Sleep Timer · \(max(1, (end.timeIntervalSinceNow / 60).rounded(.up).safeInt)) min"
         }
     }
 
@@ -445,7 +445,7 @@ private struct NowPlayingFacts: View {
     var body: some View {
         HStack(spacing: 8) {
             if let bpm = analysis?.bpm {
-                Text("\(Int(bpm.rounded())) BPM")
+                Text("\(bpm.rounded().safeInt) BPM")
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.7))
@@ -724,7 +724,7 @@ struct Scrubber: View {
         .sensoryFeedback(.selection, trigger: dragging)
         .accessibilityElement()
         .accessibilityLabel("Playback position")
-        .accessibilityValue("\(Int(progress * 100)) percent")
+        .accessibilityValue("\((progress * 100).safeInt) percent")
         .accessibilityAdjustableAction { direction in
             guard enabled else { return }
             onChange(min(max(progress + (direction == .increment ? 0.05 : -0.05), 0), 1))
@@ -927,7 +927,7 @@ private struct VolumeBar: View {
         .sensoryFeedback(.impact(weight: .light), trigger: volume.level <= 0 || volume.level >= 1) { _, edge in edge }
         .accessibilityElement()
         .accessibilityLabel("Volume")
-        .accessibilityValue("\(Int(volume.level * 100)) percent")
+        .accessibilityValue("\((volume.level * 100).safeInt) percent")
         .accessibilityAdjustableAction { direction in
             volume.set(volume.level + (direction == .increment ? 0.0625 : -0.0625))
         }

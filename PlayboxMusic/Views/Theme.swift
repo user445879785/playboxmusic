@@ -41,7 +41,7 @@ struct TrackFacts: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(analysis?.bpm.map { "\(Int($0.rounded())) bpm" } ?? "– bpm")
+            Text(analysis?.bpm.map { "\($0.rounded().safeInt) bpm" } ?? "– bpm")
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(analysis?.bpm == nil ? 0.35 : 0.9))
@@ -198,5 +198,15 @@ struct DownloadedMark: View {
             .font(.system(size: size))
             .foregroundStyle(.secondary)
             .accessibilityLabel("Downloaded")
+    }
+}
+
+extension Double {
+    /// A whole number for display. `Int(_:)` stops the app on NaN or
+    /// infinity (a file with a broken header, a zero-length download), so
+    /// those read as 0 instead.
+    var safeInt: Int {
+        guard isFinite else { return 0 }
+        return Int(Swift.min(Swift.max(self, Double(Int.min / 2)), Double(Int.max / 2)))
     }
 }

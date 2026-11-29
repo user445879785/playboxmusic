@@ -305,9 +305,20 @@ final class MusicLibrary: ObservableObject {
         savePlaylists()
     }
 
+    /// `source` and `destination` are places in the list as shown, which
+    /// leaves out entries whose file is gone; they are moved among the
+    /// shown entries and the hidden ones keep their places. (Moving the
+    /// saved list by the shown places crashed once a file was deleted.)
     func movePlaylistItems(_ id: UUID, from source: IndexSet, to destination: Int) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
-        playlists[index].items.move(fromOffsets: source, toOffset: destination)
+        let places = shownPlaces(in: playlists[index])
+        let valid = IndexSet(source.filter { places.indices.contains($0) })
+        guard !valid.isEmpty else { return }
+        var shown = places.map { playlists[index].items[$0] }
+        shown.move(fromOffsets: valid, toOffset: min(max(0, destination), shown.count))
+        var items = playlists[index].items
+        for (place, item) in zip(places, shown) { items[place] = item }
+        playlists[index].items = items
         savePlaylists()
     }
 

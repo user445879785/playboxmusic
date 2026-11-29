@@ -78,7 +78,9 @@ struct TrackAnalysis: Codable, Sendable {
 
     /// Peak level 0…1 at a time, for drawing.
     func peak(at time: Double) -> Float {
-        let index = Int(time / Self.peakSeconds)
+        // Drawing can ask for a NaN or endless time; Int() of that crashes.
+        guard time.isFinite else { return 0 }
+        let index = Int(max(-1, min(time / Self.peakSeconds, Double(Int32.max))))
         guard index >= 0, index < peaks.count else { return 0 }
         return Float(peaks[peaks.startIndex + index]) / 255
     }
@@ -87,7 +89,8 @@ struct TrackAnalysis: Codable, Sendable {
     /// the song's average before the end.
     var outroStart: Double {
         let threshold = Float(loudness - 7)
-        let endIndex = min(envelope.count - 1, Int(musicEnd / Self.windowSeconds))
+        guard musicEnd.isFinite, !envelope.isEmpty else { return musicEnd.isFinite ? musicEnd : 0 }
+        let endIndex = min(envelope.count - 1, Int(max(0, musicEnd / Self.windowSeconds)))
         let earliest = max(0, endIndex - Int(20 / Self.windowSeconds))
         guard endIndex > earliest else { return musicEnd }
         var index = endIndex

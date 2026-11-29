@@ -629,7 +629,7 @@ private struct FetchButton: View {
             }
             .frame(width: 28, height: 28)
             .frame(minWidth: 64)
-            .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
+            .accessibilityLabel("Downloading \((progress * 100).safeInt) percent")
         }
     }
 

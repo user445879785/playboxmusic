@@ -23,6 +23,8 @@ struct GlassDock: View {
     let tabs: [ChromeTab]
     @Binding var selection: String
     let accent: Color
+    /// The accent as saved ("#RRGGBB"): the glass is redrawn when it changes.
+    var accentKey: String = ""
     /// 0 = solid, 0.5 = standard glass, 1 = clearest glass.
     let transparency: Double
     /// 0.8 … 1.25.
@@ -103,53 +105,65 @@ struct GlassDock: View {
         .animation(.snappy, value: tab.badge)
     }
 
-    /// The bubble under the selected tab: interactive, accent-tinted glass.
-    @ViewBuilder
+    /// Liquid Glass keeps the tint it was first drawn with on some iOS 26
+    /// builds, so the glass layers are rebuilt when the look changes, and
+    /// the colour itself is painted in ordinary layers above the glass,
+    /// which always follow the setting at once.
+    private var glassKey: String { "\(accentKey)|\(transparency)|\(reduceTransparency)" }
+
+    /// The bubble under the selected tab: interactive glass with an accent wash.
     private var pill: some View {
+        ZStack {
+            glassPill.id(glassKey)
+            Capsule().fill(accent.opacity(0.30))
+            Capsule().strokeBorder(accent.opacity(0.45), lineWidth: 1)
+        }
+    }
+
+    @ViewBuilder
+    private var glassPill: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !reduceTransparency {
             Capsule()
                 .fill(.clear)
-                .glassEffect(.regular.tint(accent.opacity(0.55)).interactive(), in: .capsule)
+                .glassEffect(.regular.interactive(), in: .capsule)
         } else {
-            fallbackPill
+            Capsule().fill(.thinMaterial)
         }
         #else
-        fallbackPill
+        Capsule().fill(.thinMaterial)
         #endif
-    }
-
-    private var fallbackPill: some View {
-        Capsule()
-            .fill(accent.opacity(0.26))
-            .overlay(Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 1))
     }
 
     /// The dock's glass. Below the middle it fills in towards solid; above
     /// 75 % the clear glass style takes over, as in SOMA.
-    @ViewBuilder
     private var capsule: some View {
         // Every step of the slider changes the look: a dark wash from fully
         // solid (0) to none (75 %+), where the clearer glass takes over.
         let solid = reduceTransparency ? 1 : min(1, max(0, 0.75 - transparency) / 0.75)
-        ZStack {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *), !reduceTransparency {
-                Capsule()
-                    .fill(.clear)
-                    // The whole dock takes a faint wash of the accent colour.
-                    .glassEffect((transparency > 0.75 ? Glass.clear : Glass.regular).tint(accent.opacity(0.22)),
-                                 in: .capsule)
-            } else {
-                Capsule().fill(.ultraThinMaterial)
-            }
-            #else
-            Capsule().fill(.ultraThinMaterial)
-            #endif
+        return ZStack {
+            glassCapsule.id(glassKey)
             Capsule().fill(Color.black.opacity(solid * 0.92))
-            Capsule().fill(accent.opacity(0.07))
-            Capsule().strokeBorder(accent.opacity(0.22), lineWidth: 1)
+            // The whole dock takes a faint wash of the accent colour.
+            Capsule().fill(accent.opacity(0.10 + 0.06 * (1 - solid)))
+            Capsule().strokeBorder(accent.opacity(0.28), lineWidth: 1)
         }
+        .animation(.easeInOut(duration: 0.2), value: transparency)
+    }
+
+    @ViewBuilder
+    private var glassCapsule: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            Capsule()
+                .fill(.clear)
+                .glassEffect(transparency > 0.75 ? Glass.clear : Glass.regular, in: .capsule)
+        } else {
+            Capsule().fill(.ultraThinMaterial)
+        }
+        #else
+        Capsule().fill(.ultraThinMaterial)
+        #endif
     }
 }
 

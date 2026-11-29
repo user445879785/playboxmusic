@@ -72,9 +72,19 @@ private final class AudioDeck {
         engine.connect(fader, to: output, format: nil)
     }
 
+    enum LoadError: Error { case unsupportedLayout }
+
     func load(_ url: URL, engine: AVAudioEngine) throws {
         stop()
         let file = try AVAudioFile(forReading: url)
+        // Connecting a format the effect chain can't take (no sample rate,
+        // surround channels, an empty file) raises an Objective-C exception
+        // that Swift can't catch and the app closes. Those files go to VLC.
+        let format = file.processingFormat
+        guard format.sampleRate >= 8000, format.sampleRate <= 384_000,
+              (1...2).contains(format.channelCount), file.length > 0 else {
+            throw LoadError.unsupportedLayout
+        }
         engine.connect(player, to: timePitch, format: file.processingFormat)
         self.file = file
         self.url = url
@@ -504,8 +514,12 @@ final class MusicPlayer: ObservableObject {
         cancelMix()
         // Follow the playing song by its place, not its name: the same
         // song can be in the queue twice.
+        // The queue can change under a drag (a blend hands over), so places
+        // that no longer exist are dropped instead of trapping.
+        let source = IndexSet(source.filter { queue.indices.contains($0) })
+        guard !source.isEmpty else { return }
         var order = Array(queue.indices)
-        order.move(fromOffsets: source, toOffset: destination)
+        order.move(fromOffsets: source, toOffset: min(max(0, destination), order.count))
         let moved = order.map { queue[$0] }
         queue = moved
         index = order.firstIndex(of: index) ?? index
@@ -513,6 +527,8 @@ final class MusicPlayer: ObservableObject {
     }
 
     func removeFromQueue(at offsets: IndexSet) {
+        let offsets = IndexSet(offsets.filter { queue.indices.contains($0) })
+        guard !offsets.isEmpty else { return }
         cancelMix()
         let removingCurrent = offsets.contains(index)
         let removedBefore = offsets.filter { $0 < index }.count
@@ -542,7 +558,7 @@ final class MusicPlayer: ObservableObject {
 
     func cycleRepeat() {
         let all = RepeatMode.allCases
-        repeatMode = all[(all.firstIndex(of: repeatMode)! + 1) % all.count]
+        repeatMode = all[((all.firstIndex(of: repeatMode) ?? 0) + 1) % all.count]
         preparePlan()
     }
 
@@ -648,7 +664,8 @@ final class MusicPlayer: ObservableObject {
 
     /// Snoozes the playing song for 30 days (or hides it) and moves on.
     func skipForGood() {
-        guard current != nil else { return }
+        guard current != nil, queue.indices.contains(index) else { return }
+        cancelMix()
         queue.remove(at: index)
         if index >= queue.count {
             index = max(0, queue.count - 1)
@@ -679,7 +696,7 @@ final class MusicPlayer: ObservableObject {
             seek(to: duration > 0 ? top / duration : 0)
         } else {
             skipDirection = -1
-            index -= 1
+            index = max(0, min(index - 1, queue.count - 1))
             startCurrent(from: 0)
         }
     }
@@ -734,13 +751,15 @@ final class MusicPlayer: ObservableObject {
     func sortUpcoming(_ order: QueueOrder) async {
         guard index + 1 < queue.count else { return }
         let before = queue
+        let startIndex = index
         let start = queue[index]
         let rest = Array(queue[(index + 1)...])
         var facts: [Track: TrackAnalysis] = [:]
         for track in [start] + rest {
             if let analysis = await TrackAnalyzer.shared.analysis(for: track.url) { facts[track] = analysis }
         }
-        guard queue == before else { return }
+        // The queue or the playing song may have moved on while measuring.
+        guard queue == before, index == startIndex, index + 1 < queue.count else { return }
         cancelMix()
         let sorted: [Track]
         switch order {
@@ -761,7 +780,7 @@ final class MusicPlayer: ObservableObject {
             while !remaining.isEmpty {
                 let pick = remaining.indices.min { lhs, rhs in
                     Self.mixCost(last, facts[remaining[lhs]]) < Self.mixCost(last, facts[remaining[rhs]])
-                }!
+                } ?? remaining.startIndex
                 let track = remaining.remove(at: pick)
                 chain.append(track)
                 last = facts[track] ?? last

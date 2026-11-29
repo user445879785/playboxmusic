@@ -149,7 +149,7 @@ struct MusicSearchView: View {
                 if !client.results.isEmpty || client.isSearching {
                     Section {
                         if field == .album {
-                            ForEach(groups) { group in
+                            ForEach(groups.filter { !$0.files.isEmpty }) { group in
                                 FolderRow(files: group.files)
                             }
                         } else {

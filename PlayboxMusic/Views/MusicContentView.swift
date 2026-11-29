@@ -14,6 +14,11 @@ struct MusicContentView: View {
 
     @ObservedObject private var appearance = Appearance.shared
     @State private var tab = "search"
+    /// The accent the music pages were last drawn with. It follows the
+    /// setting after a short pause, so dragging the colour picker doesn't
+    /// tear down and rebuild every page on each step (the dock follows
+    /// at once on its own).
+    @State private var pageAccent = Appearance.shared.accentHex
 
     var body: some View {
         let dockHeight = GlassDock.baseHeight * appearance.dockScale
@@ -28,11 +33,11 @@ struct MusicContentView: View {
         // reads the colour live, so the picker isn't torn down mid-drag.
         TabView(selection: $tab) {
             NavigationStack { MusicSearchView() }.withMiniPlayer()
-                .dockClearance(clearance).id(appearance.accentHex).tag("search")
+                .dockClearance(clearance).id(pageAccent).tag("search")
             NavigationStack { DownloadsView() }.withMiniPlayer()
-                .dockClearance(clearance).id(appearance.accentHex).tag("downloads")
+                .dockClearance(clearance).id(pageAccent).tag("downloads")
             NavigationStack { MusicLibraryView() }.withMiniPlayer()
-                .dockClearance(clearance).id(appearance.accentHex).tag("library")
+                .dockClearance(clearance).id(pageAccent).tag("library")
             NavigationStack { MusicAccountView() }
                 .dockClearance(clearance).tag("settings")
         }
@@ -54,6 +59,12 @@ struct MusicContentView: View {
             Task { await library.importFiles([url]) }
         }
         .task { await updater.checkAutomatically() }
+        .task(id: appearance.accentHex) {
+            guard appearance.accentHex != pageAccent else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            pageAccent = appearance.accentHex
+        }
         .task {
             player.metaProvider = { [library] track in library.meta(for: track) }
             player.similarProvider = { [library] track, played in library.similar(to: track, excluding: played) }
@@ -104,46 +115,31 @@ struct MusicContentView: View {
 }
 
 /// The dock with its Downloads badge. Only this small view watches the
-/// number of running downloads.
+/// number of running downloads, and the look in Settings › Appearance.
 private struct DockLayer: View {
     @EnvironmentObject private var badge: DownloadBadge
+    // Watched directly. (It used to keep its own copy and re-read the saved
+    // settings from a delayed callback; under LiveContainer those reads can
+    // be stale and the callback waits while a slider is dragged, so the
+    // dock kept its old colour.)
+    @ObservedObject private var appearance = Appearance.shared
     @Binding var selection: String
     let bottom: CGFloat
-    // The dock keeps its own copy of the look and refreshes it whenever a
-    // setting changes, told two ways (the settings object and the saved
-    // settings), so Settings › Appearance always shows on the dock at once.
-    @State private var accentHex = Appearance.shared.accentHex
-    @State private var transparency = Appearance.shared.dockTransparency
-    @State private var scale = Appearance.shared.dockScale
 
     var body: some View {
+        let scale = appearance.dockScale
         GlassDock(tabs: [
             ChromeTab(id: "search", title: "Search", symbol: "magnifyingglass"),
             ChromeTab(id: "downloads", title: "Downloads", symbol: "arrow.down.circle", badge: badge.active),
             ChromeTab(id: "library", title: "Library", symbol: "music.note.list"),
             ChromeTab(id: "settings", title: "Settings", symbol: "gearshape")
-        ], selection: $selection, accent: Color(uiColor: UIColor(somaHex: accentHex)),
-           transparency: transparency, scale: scale)
-        // Liquid Glass keeps the look it was first drawn with, so a new
-        // colour or transparency draws the dock again.
-        .id("\(accentHex)|\(transparency)")
+        ], selection: $selection, accent: Color(uiColor: appearance.accentUIColor),
+           accentKey: appearance.accentHex,
+           transparency: appearance.dockTransparency, scale: scale)
         .frame(height: GlassDock.baseHeight * scale)
         .padding(.horizontal, 14)
         .padding(.bottom, bottom)
         .animation(.snappy(duration: 0.2), value: scale)
-        .onReceive(Appearance.shared.objectWillChange.receive(on: RunLoop.main)) { _ in reload() }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
-            .receive(on: RunLoop.main)) { _ in reload() }
-    }
-
-    private func reload() {
-        let defaults = UserDefaults.standard
-        let hex = defaults.string(forKey: Appearance.accentKey) ?? Appearance.defaultAccent
-        let clear = defaults.object(forKey: Appearance.transparencyKey) as? Double ?? 0.5
-        let size = defaults.object(forKey: Appearance.scaleKey) as? Double ?? 1
-        if hex != accentHex { accentHex = hex }
-        if clear != transparency { transparency = clear }
-        if size != scale { scale = size }
     }
 }
 

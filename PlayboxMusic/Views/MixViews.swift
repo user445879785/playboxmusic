@@ -188,7 +188,7 @@ private struct MixQueueList: View {
         let count = player.queue.count - player.index
         var parts = ["\(count) song\(count == 1 ? "" : "s")"]
         if let totalDuration, totalDuration > 0 {
-            let minutes = Int(totalDuration / 60)
+            let minutes = (totalDuration / 60).safeInt
             parts.append(minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m")
         }
         return parts.joined(separator: " • ")
@@ -383,7 +383,7 @@ private struct MixProgressLabel: View {
 
     var body: some View {
         if let progress = clock.mixProgress {
-            Text("Mixing \(Int(progress * 100))%")
+            Text("Mixing \((progress * 100).safeInt)%")
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Color.brand)
@@ -737,7 +737,7 @@ private struct MixTrackRow: View {
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 4) {
-                Text(analysis.bpm.map { "\(Int($0.rounded())) bpm" } ?? "– bpm")
+                Text(analysis.bpm.map { "\($0.rounded().safeInt) bpm" } ?? "– bpm")
                     .font(.subheadline)
                     .monospacedDigit()
                 HStack(spacing: 6) {
@@ -933,7 +933,7 @@ private struct MixTimeline: View {
     static func stamp(_ seconds: Double) -> String {
         let sign = seconds < -0.0005 ? "−" : ""
         let value = abs(seconds)
-        let minutes = Int(value / 60)
+        let minutes = (value / 60).safeInt
         return sign + String(format: "%d:%06.3f", minutes, value - Double(minutes) * 60)
     }
 
@@ -1023,7 +1023,7 @@ private struct MixTimeline: View {
         bars(incoming, lane: bottomLane, toSong: { plan.entry + $0 * inRate }, toScreen: { ($0 - plan.entry) / inRate })
 
         // Waveforms, brighter inside the blend.
-        let columns = Int(size.width / 3)
+        let columns = max(0, Double(size.width / 3).safeInt)
         for column in 0..<columns {
             let px = CGFloat(column) * 3
             let r = start + Double(px / size.width) * span

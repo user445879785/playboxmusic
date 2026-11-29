@@ -435,7 +435,10 @@ final class SoulseekClient: ObservableObject {
 
     func albumOptions(_ key: String) -> [SourceOption] {
         (albumSources[key] ?? [:]).sorted { $0.key < $1.key }.compactMap { quality, folders in
-            folders.first.map { SourceOption(quality: quality, files: $0, sources: folders.count) }
+            // An empty folder would leave the sheet nothing to show (and crash it).
+            folders.first(where: { !$0.isEmpty }).map {
+                SourceOption(quality: quality, files: $0, sources: folders.filter { !$0.isEmpty }.count)
+            }
         }
     }
 

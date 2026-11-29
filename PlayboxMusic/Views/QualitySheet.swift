@@ -99,8 +99,9 @@ struct QualitySheet: View {
                     }
                 }
             }
-            if isAlbum, let selected, let files = client.albumOptions(key).first(where: { $0.quality == selected })?.files {
-                Section("Ready to download · \(files[0].folder)") {
+            if isAlbum, let selected, let files = client.albumOptions(key).first(where: { $0.quality == selected })?.files,
+               let firstFile = files.first {
+                Section("Ready to download · \(firstFile.folder)") {
                     ForEach(files) { file in
                         HStack {
                             Text(file.title).font(.subheadline).lineLimit(1)
