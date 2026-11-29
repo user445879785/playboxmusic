@@ -332,6 +332,14 @@ struct CollectionView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    if case .artist(let name) = collection {
+                        Button {
+                            Task {
+                                let radio = await library.radio(artist: name, seed: nil)
+                                if !radio.isEmpty { player.play(radio, startAt: 0) }
+                            }
+                        } label: { Label("Start Artist Radio", systemImage: "dot.radiowaves.left.and.right") }
+                    }
                     if let rulePlaylist {
                         Button { editingRules = rulePlaylist } label: { Label("Edit Rules", systemImage: "slider.horizontal.3") }
                         Button(role: .destructive) {

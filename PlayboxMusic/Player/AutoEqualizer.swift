@@ -183,6 +183,11 @@ actor GenreResolver {
         memory = UserDefaults.standard.dictionary(forKey: "autoeq.genres") as? [String: String] ?? [:]
     }
 
+    /// A genre already known for the file, without reading tags or going online.
+    func remembered(_ url: URL) -> MusicGenre? {
+        memory[url.lastPathComponent].map { MusicGenre.from($0) }
+    }
+
     func genre(for url: URL, artist: String?, title: String?) async -> MusicGenre {
         let key = url.lastPathComponent
         if let known = memory[key] { return MusicGenre.from(known) }

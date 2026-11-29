@@ -197,6 +197,15 @@ struct NowPlayingView: View {
             AddToPlaylistMenu(track: track) { namingPlaylist = true }
         }
         Button { sheet = .queue } label: { Label("Up Next", systemImage: "list.bullet") }
+        if let track = player.current {
+            Button {
+                Task {
+                    let radio = await library.radio(artist: nil, seed: track)
+                    player.replaceUpcoming(with: radio)
+                    player.notice = "Radio: Up Next is now songs like this one"
+                }
+            } label: { Label("Start Radio", systemImage: "dot.radiowaves.left.and.right") }
+        }
         Button { sheet = .cues } label: { Label("Cues & Loops", systemImage: "circle.grid.2x2") }
         Button { player.toggleRecording() } label: {
             Label(player.isRecording ? "Stop Recording" : "Record Mix",

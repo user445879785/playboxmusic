@@ -13,7 +13,7 @@ struct MusicContentView: View {
     @StateObject private var updater = UpdateChecker()
 
     @ObservedObject private var appearance = Appearance.shared
-    @State private var tab = "search"
+    @State private var tab = "home"
     /// The accent the music pages were last drawn with. It follows the
     /// setting after a short pause, so dragging the colour picker doesn't
     /// tear down and rebuild every page on each step (the dock follows
@@ -32,6 +32,8 @@ struct MusicContentView: View {
         // A new accent repaints the music pages. Settings is left alone: it
         // reads the colour live, so the picker isn't torn down mid-drag.
         TabView(selection: $tab) {
+            NavigationStack { HomeView() }.withMiniPlayer()
+                .dockClearance(clearance).id(pageAccent).tag("home")
             NavigationStack { MusicSearchView() }.withMiniPlayer()
                 .dockClearance(clearance).id(pageAccent).tag("search")
             NavigationStack { DownloadsView() }.withMiniPlayer()
@@ -130,6 +132,7 @@ private struct DockLayer: View {
     var body: some View {
         let scale = appearance.dockScale
         GlassDock(tabs: [
+            ChromeTab(id: "home", title: "Home", symbol: "house"),
             ChromeTab(id: "search", title: "Search", symbol: "magnifyingglass"),
             ChromeTab(id: "downloads", title: "Downloads", symbol: "arrow.down.circle", badge: badge.active),
             ChromeTab(id: "library", title: "Library", symbol: "music.note.list"),

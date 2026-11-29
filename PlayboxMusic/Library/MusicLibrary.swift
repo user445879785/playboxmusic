@@ -42,6 +42,13 @@ struct Playlist: Codable, Identifiable, Hashable {
     var created: Date
 }
 
+/// One listen, for listening stats: the song's key, when, and how long it is.
+struct ListenEvent: Codable, Sendable {
+    let key: String
+    let at: Double
+    let seconds: Double
+}
+
 /// How often and how recently a song was played, for smart playlists.
 struct PlayStat: Codable, Sendable {
     var count: Int
@@ -178,6 +185,8 @@ final class MusicLibrary: ObservableObject {
     @Published private(set) var playlists: [Playlist] = []
     /// Smart playlists you made from rules.
     @Published private(set) var rulePlaylists: [RulePlaylist] = []
+    /// Every listen, oldest first, for stats.
+    @Published private(set) var history: [ListenEvent] = []
     let root: URL
     /// The Music folder's real path, worked out once (it used to be
     /// resolved on disk for every title, star and snooze lookup).
@@ -200,6 +209,8 @@ final class MusicLibrary: ObservableObject {
 
     private var rulesURL: URL { root.appendingPathComponent(".playbox-rules.json") }
 
+    private var historyURL: URL { root.appendingPathComponent(".playbox-history.json") }
+
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = documents.appendingPathComponent("Music", isDirectory: true)
@@ -221,6 +232,10 @@ final class MusicLibrary: ObservableObject {
         if let data = try? Data(contentsOf: playsURL),
            let saved = try? JSONDecoder().decode([String: PlayStat].self, from: data) {
             plays = saved
+        }
+        if let data = try? Data(contentsOf: historyURL),
+           let saved = try? JSONDecoder().decode([ListenEvent].self, from: data) {
+            history = saved
         }
         if let data = try? Data(contentsOf: rulesURL),
            let saved = try? JSONDecoder().decode([RulePlaylist].self, from: data) {
@@ -597,7 +612,19 @@ final class MusicLibrary: ObservableObject {
         disk.async {
             if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
         }
+        Task {
+            let seconds = await TrackAnalyzer.shared.duration(for: track.url) ?? 0
+            let clipped = track.clip.map { $0.end - $0.start } ?? seconds
+            history.append(ListenEvent(key: id, at: stat.last, seconds: max(0, min(clipped, seconds > 0 ? seconds : clipped))))
+            let events = history, file = historyURL
+            disk.async {
+                if let data = try? JSONEncoder().encode(events) { try? data.write(to: file, options: .atomic) }
+            }
+        }
     }
+
+    /// The song a history entry belongs to, if it is still in the library.
+    func track(forKey key: String) -> Track? { byKey()[key] }
 
     func tracks(in smart: SmartPlaylist) -> [Track] {
         let pool = tracks.filter { !isSkipped($0) }

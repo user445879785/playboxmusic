@@ -542,6 +542,15 @@ final class MusicPlayer: ObservableObject {
         preparePlan()
     }
 
+    /// Keeps the playing song and replaces everything after it (radio).
+    func replaceUpcoming(with tracks: [Track]) {
+        guard let playing = current, queue.indices.contains(index) else { return play(tracks, startAt: 0) }
+        cancelMix()
+        queue = Array(queue.prefix(index + 1)) + tracks.filter { $0 != playing }
+        originalOrder = nil
+        preparePlan()
+    }
+
     func addToQueue(_ track: Track) {
         guard current != nil else { return play([track], startAt: 0) }
         queue.append(track)
