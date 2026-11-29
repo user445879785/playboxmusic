@@ -2,10 +2,19 @@ import SwiftUI
 
 struct MusicSearchView: View {
     @EnvironmentObject private var client: SoulseekClient
+    @EnvironmentObject private var library: MusicLibrary
+    @EnvironmentObject private var player: MusicPlayer
+    @StateObject private var voice = VoiceSearch()
+    @State private var libraryHits: [LibraryHit] = []
+    /// Soulseek filters (format, bit rate, size, free slots).
+    @AppStorage("search.format") private var formatFilter = ""
+    @AppStorage("search.minBitrate") private var minBitrate = 0
+    @AppStorage("search.maxMB") private var maxMB = 0
+    @AppStorage("search.freeOnly") private var freeOnly = false
     @State private var query = ""
     @State private var audioOnly = true
     @State private var sort: Sort = .best
-    @State private var mode: Mode = .catalog
+    @State private var mode: Mode = .all
     @State private var field: Field = .title
     @State private var quality: SlskQuality?
     @AppStorage("search.exactWords") private var exactWords = true
@@ -34,6 +43,8 @@ struct MusicSearchView: View {
     }
 
     enum Mode: String, CaseIterable, Identifiable {
+        /// Library, catalog and Soulseek together.
+        case all = "All"
         case catalog = "Catalog"
         case soulseek = "Soulseek"
         /// Internet Archive and your source add-ons, when any is on.
@@ -57,8 +68,24 @@ struct MusicSearchView: View {
         var id: String { rawValue }
     }
 
+    static let formats: [(name: String, extensions: Set<String>)] = [
+        ("FLAC", ["flac"]), ("MP3", ["mp3"]), ("AAC / M4A", ["m4a", "aac", "alac"]),
+        ("WAV / AIFF", ["wav", "aif", "aiff"]), ("Ogg / Opus", ["ogg", "oga", "opus"])
+    ]
+
+    private var filtersOn: Bool { !formatFilter.isEmpty || minBitrate > 0 || maxMB > 0 || freeOnly }
+
     private func matches(_ result: SlskSearchResult) -> Bool {
         if let quality, SlskQuality.of(result) != quality { return false }
+        if freeOnly, !result.freeSlots { return false }
+        if maxMB > 0, result.size > UInt64(maxMB) * 1_048_576 { return false }
+        if minBitrate > 0 {
+            // Lossless files carry no bit rate and always pass.
+            let lossless = ["flac", "wav", "aif", "aiff", "alac", "ape", "wv"].contains(result.fileExtension.lowercased())
+            if !lossless, Int(result.bitrate ?? 0) < minBitrate { return false }
+        }
+        if !formatFilter.isEmpty, let wanted = Self.formats.first(where: { $0.name == formatFilter }),
+           !wanted.extensions.contains(result.fileExtension.lowercased()) { return false }
         let words = submitted
         guard !words.isEmpty else { return true }
         switch field {
@@ -69,6 +96,77 @@ struct MusicSearchView: View {
             return SlskMatch.containsAll(words, in: folders, exact: exactWords)
         case .artist:
             return SlskMatch.containsAll(words, in: result.filename, exact: exactWords)
+        }
+    }
+
+    /// Type-ahead: past searches, then artists, albums and songs in your library.
+    private var suggestions: [String] {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { return Array(recentSearches.prefix(6)) }
+        var found: [String] = recentSearches.filter { $0.localizedCaseInsensitiveContains(term) && $0.caseInsensitiveCompare(term) != .orderedSame }
+        let names = library.artists().map(\.name) + library.albums().map(\.name)
+        for name in names where name.localizedCaseInsensitiveContains(term) && !found.contains(name) {
+            found.append(name)
+            if found.count >= 8 { break }
+        }
+        return Array(found.prefix(8))
+    }
+
+    private var librarySection: some View {
+        Section("In Your Library") {
+            ForEach(libraryHits, id: \.track.id) { hit in
+                Button {
+                    let tracks = libraryHits.map(\.track)
+                    player.play(tracks, startAt: tracks.firstIndex(of: hit.track) ?? 0)
+                } label: {
+                    HStack(spacing: 12) {
+                        ArtworkThumbnail(track: hit.track, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(library.title(of: hit.track)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(hit.lyric ?? library.subtitle(of: hit.track))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "play.circle.fill").foregroundStyle(Color.brand).font(.title3)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var soulseekPreview: some View {
+        Section {
+            ForEach(Array(visibleResults.prefix(5))) { result in ResultRow(result: result) }
+            Button {
+                mode = .soulseek
+            } label: {
+                Label("See All \(client.results.count) Soulseek Files", systemImage: "arrow.right.circle")
+            }
+        } header: {
+            HStack {
+                Text("On Soulseek")
+                if client.isSearching {
+                    Spacer()
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private func listen() {
+        let wasPlaying = player.isPlaying
+        if wasPlaying { player.togglePlayback() }
+        Task {
+            await voice.start { text in
+                if wasPlaying, !player.isPlaying { player.togglePlayback() }
+                let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !term.isEmpty else { return }
+                if mode == .soulseek || mode == .archive { mode = .all }
+                query = term
+                remember(term)
+            }
+            if !voice.listening, wasPlaying, !player.isPlaying { player.togglePlayback() }
         }
     }
 
@@ -125,7 +223,15 @@ struct MusicSearchView: View {
                         .listRowBackground(Color.clear)
                 }
             }
-            if mode == .archive {
+            if mode == .all {
+                if query.trimmingCharacters(in: .whitespaces).count < 2 {
+                    CatalogHomeView(recentSearches: recentSearches) { term in query = term }
+                } else {
+                    if !libraryHits.isEmpty { librarySection }
+                    CatalogResultsView(artist: topArtist, albums: albums, songs: songs)
+                    if !submitted.isEmpty, !client.results.isEmpty || client.isSearching { soulseekPreview }
+                }
+            } else if mode == .archive {
                 if addOns.isOn(.internetArchive) { ArchiveResultsSection(query: query) }
                 ForEach(sources.enabled) { SourceResultsSection(manifest: $0, query: query) }
             } else if mode == .catalog {
@@ -172,11 +278,13 @@ struct MusicSearchView: View {
             }
         }
         .overlay {
-            if mode == .catalog {
+            if voice.listening {
+                VoiceOverlay(voice: voice)
+            } else if mode == .catalog || mode == .all {
                 if query.trimmingCharacters(in: .whitespaces).count >= 2 {
-                    if catalogLoading && albums.isEmpty && songs.isEmpty {
+                    if catalogLoading && albums.isEmpty && songs.isEmpty && libraryHits.isEmpty {
                         ProgressView()
-                    } else if !catalogLoading && albums.isEmpty && songs.isEmpty {
+                    } else if !catalogLoading && albums.isEmpty && songs.isEmpty && libraryHits.isEmpty {
                         ContentUnavailableView.search(text: query)
                     }
                 }
@@ -190,6 +298,15 @@ struct MusicSearchView: View {
         }
         .navigationTitle("Search")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Artist, album or track")
+        .searchSuggestions {
+            ForEach(suggestions, id: \.self) { term in
+                Label(term, systemImage: recentSearches.contains(term) ? "clock.arrow.circlepath" : "magnifyingglass")
+                    .searchCompletion(term)
+            }
+            if query.isEmpty, !recentSearches.isEmpty {
+                Button("Clear Search History", role: .destructive) { recentStore = "" }
+            }
+        }
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         // Soulseek is never searched on its own, not even when switching to
@@ -222,8 +339,19 @@ struct MusicSearchView: View {
             }
         }
         // The catalog is fast, so it searches as you type.
-        .task(id: mode == .catalog ? "catalog|" + query : "soulseek") {
-            guard mode == .catalog else { return }
+        // Your own songs answer at once, in the All tab.
+        .task(id: mode == .all ? "library|" + query : "") {
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard mode == .all, term.count >= 2 else {
+                libraryHits = []
+                return
+            }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            let found = await library.search(term)
+            if !Task.isCancelled { libraryHits = Array(found.prefix(5)) }
+        }
+        .task(id: mode == .catalog || mode == .all ? "catalog|" + query : "soulseek") {
+            guard mode == .catalog || mode == .all else { return }
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
             correction = nil
             guard term.count >= 2 else {
@@ -281,6 +409,15 @@ struct MusicSearchView: View {
         }
         .navigationDestination(for: GenreRoute.self) { GenreView(route: $0) }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    if voice.listening { voice.stop() } else { listen() }
+                } label: {
+                    Image(systemName: voice.listening ? "mic.fill" : "mic")
+                        .foregroundStyle(voice.listening ? Color.brand : .primary)
+                }
+                .accessibilityLabel(voice.listening ? "Stop listening" : "Search by voice")
+            }
             // Only in Soulseek mode. Hiding it with opacity left iOS 26's
             // glass bubble on screen with no icon in it.
             if mode == .soulseek {
@@ -288,15 +425,41 @@ struct MusicSearchView: View {
                     Menu {
                         Toggle("Audio files only", isOn: $audioOnly)
                         Toggle("Whole words only", isOn: $exactWords)
+                        Toggle("Free slots only", isOn: $freeOnly)
                         Picker("Sort", selection: $sort) {
                             ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        Picker("Format", selection: $formatFilter) {
+                            Text("Any format").tag("")
+                            ForEach(Self.formats, id: \.name) { Text($0.name).tag($0.name) }
+                        }
+                        Picker("Bit rate", selection: $minBitrate) {
+                            Text("Any bit rate").tag(0)
+                            ForEach([192, 256, 320], id: \.self) { Text("\($0) kbps and up").tag($0) }
+                        }
+                        Picker("Size", selection: $maxMB) {
+                            Text("Any size").tag(0)
+                            ForEach([10, 25, 50, 100, 500], id: \.self) { Text("Up to \($0) MB").tag($0) }
+                        }
+                        if filtersOn {
+                            Button("Clear Filters", role: .destructive) {
+                                formatFilter = ""
+                                minBitrate = 0
+                                maxMB = 0
+                                freeOnly = false
+                            }
+                        }
                     } label: {
-                        Image(systemName: "line.3.horizontal.decrease")
+                        Image(systemName: filtersOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
                     }
                     .accessibilityLabel("Filter and sort")
                 }
             }
+        }
+        .alert("Voice Search", isPresented: Binding(get: { voice.error != nil }, set: { if !$0 { voice.error = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(voice.error ?? "")
         }
     }
 
