@@ -142,3 +142,13 @@ final class OnceFlag: @unchecked Sendable {
         }
     }
 }
+
+/// Downloads asked to stop, read from the transfer loop on another thread.
+final class StopFlags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids = Set<UUID>()
+
+    func insert(_ id: UUID) { lock.withLock { _ = ids.insert(id) } }
+    func remove(_ id: UUID) { lock.withLock { _ = ids.remove(id) } }
+    func contains(_ id: UUID) -> Bool { lock.withLock { ids.contains(id) } }
+}

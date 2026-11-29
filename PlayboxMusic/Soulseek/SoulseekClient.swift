@@ -32,11 +32,36 @@ final class SoulseekClient: ObservableObject {
         didSet {
             let active = transfers.filter(\.state.isActive).count
             if badge.active != active { badge.active = active }
+            pumpSoon()
         }
     }
+
+    // MARK: Download settings (Downloads › settings)
+
+    /// How many downloads ask at once; 0 for no limit.
+    var maxActive: Int {
+        get { UserDefaults.standard.integer(forKey: "downloads.maxActive") }
+        set { UserDefaults.standard.set(newValue, forKey: "downloads.maxActive"); pumpSoon() }
+    }
+    var wifiOnly: Bool {
+        get { UserDefaults.standard.bool(forKey: "downloads.wifiOnly") }
+        set { UserDefaults.standard.set(newValue, forKey: "downloads.wifiOnly"); pumpSoon() }
+    }
+    var autoRetry: Bool {
+        get { UserDefaults.standard.object(forKey: "downloads.autoRetry") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "downloads.autoRetry") }
+    }
+    @Published private(set) var onWiFi = true
+    private let pathMonitor = NWPathMonitor()
+    private let stopFlags = StopFlags()
+    private var pumpScheduled = false
+    /// How often each transfer has been moved to another user.
+    private var retried: [UUID: Int] = [:]
     /// The Downloads tab's badge, on its own so the tab bar isn't redrawn
     /// for every progress update.
     let badge = DownloadBadge()
+    /// Searches to repeat until something turns up.
+    let wishlist = Wishlist()
     @Published private(set) var listenPort: UInt16?
     /// How the router was asked to open our port, if it worked.
     @Published private(set) var portMapping: String?
@@ -131,6 +156,224 @@ final class SoulseekClient: ObservableObject {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         downloadsDirectory = documents.appendingPathComponent("Music", isDirectory: true)
         try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.status == .satisfied && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            Task { @MainActor in
+                guard let self, self.onWiFi != wifi else { return }
+                self.onWiFi = wifi
+                self.pumpSoon()
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "playbox.network.path"))
+    }
+
+    // MARK: Browsing a user
+
+    /// One folder of a user's shares.
+    struct SharedFolder: Identifiable, Sendable {
+        let path: String
+        let files: [SlskSearchResult]
+        var id: String { path }
+        var name: String {
+            path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).suffix(2).joined(separator: " / ")
+        }
+    }
+
+    enum BrowseState {
+        case loading
+        case loaded([SharedFolder])
+        case failed(String)
+    }
+
+    @Published private(set) var browses: [String: BrowseState] = [:]
+
+    /// Asks a user for the list of everything they share (audio only kept).
+    func browse(_ user: String) async {
+        if case .loading = browses[user] { return }
+        browses[user] = .loading
+        do {
+            let peer = try await peerSocket(for: user)
+            try await peer.send(SlskWriter.message(code: 4))
+        } catch {
+            browses[user] = .failed(error.localizedDescription)
+            return
+        }
+        // Big shares take a while to arrive.
+        try? await Task.sleep(for: .seconds(60))
+        if case .loading = browses[user] { browses[user] = .failed("\(user) didn't send their file list.") }
+    }
+
+    /// Parses a SharedFileListResponse off the main thread.
+    nonisolated private static func sharedFolders(_ data: Data, user: String) -> [SharedFolder] {
+        guard let inflated = try? SlskZlib.inflate(data) else { return [] }
+        var reader = SlskReader(inflated)
+        guard let count = try? reader.u32() else { return [] }
+        var folders: [SharedFolder] = []
+        var total = 0
+        for _ in 0..<min(count, 50_000) {
+            guard let path = try? reader.string(), let fileCount = try? reader.u32() else { break }
+            var files: [SlskSearchResult] = []
+            for _ in 0..<min(fileCount, 10_000) {
+                guard (try? reader.u8()) != nil, let name = try? reader.string(), let size = try? reader.u64(),
+                      (try? reader.string()) != nil, let attributeCount = try? reader.u32() else { break }
+                var attributes: [UInt32: UInt32] = [:]
+                for _ in 0..<min(attributeCount, 64) {
+                    guard let key = try? reader.u32(), let value = try? reader.u32() else { break }
+                    attributes[key] = value
+                }
+                let file = SlskSearchResult(username: user, filename: path + "\\" + name, size: size,
+                                            bitrate: attributes[0], duration: attributes[1], sampleRate: attributes[4],
+                                            bitDepth: attributes[5], freeSlots: true, uploadSpeed: 0, queueLength: 0)
+                if file.isAudio { files.append(file) }
+            }
+            total += files.count
+            if !files.isEmpty {
+                folders.append(SharedFolder(path: path, files: files.sorted {
+                    $0.filename.localizedStandardCompare($1.filename) == .orderedAscending
+                }))
+            }
+            if total > 200_000 { break }
+        }
+        return folders.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    private func receivedShares(_ data: Data, from user: String) {
+        Task {
+            let folders = await Task.detached(priority: .userInitiated) { Self.sharedFolders(data, user: user) }.value
+            browses[user] = .loaded(folders)
+            // Everything seen can be offered as a source later.
+            remember(folders.flatMap(\.files))
+        }
+    }
+
+    // MARK: Wishlist
+
+    /// Searches every wishlist entry again and notes files not seen before.
+    func checkWishlist(_ wishlist: Wishlist) async {
+        guard isConnected else { return }
+        for item in wishlist.items where item.due {
+            let found = await gather(query: item.term, seconds: 8).filter(\.isAudio)
+            wishlist.record(found, for: item.id)
+            await Self.pause(2)
+        }
+    }
+
+    /// Searches one entry now.
+    func checkWishlistItem(_ id: UUID, in wishlist: Wishlist) async {
+        guard isConnected, let item = wishlist.items.first(where: { $0.id == id }) else { return }
+        let found = await gather(query: item.term, seconds: 8).filter(\.isAudio)
+        wishlist.record(found, for: id)
+    }
+
+    // MARK: Download queue
+
+    /// Starts waiting downloads after the current change has settled.
+    private func pumpSoon() {
+        guard !pumpScheduled else { return }
+        pumpScheduled = true
+        Task { @MainActor [weak self] in
+            self?.pumpScheduled = false
+            self?.pump()
+        }
+    }
+
+    /// Starts waiting downloads, top of the list first, as slots allow.
+    private func pump() {
+        let busy = transfers.filter {
+            switch $0.state {
+            case .connecting, .requested, .transferring: true
+            default: false
+            }
+        }.count
+        let limit = maxActive
+        var free = limit > 0 ? max(0, limit - busy) : Int.max
+        let blocked = wifiOnly && !onWiFi
+        for index in transfers.indices {
+            guard case .waiting = transfers[index].state else { continue }
+            if blocked {
+                if transfers[index].state != .waiting("Waiting for Wi-Fi") { transfers[index].state = .waiting("Waiting for Wi-Fi") }
+                continue
+            }
+            guard free > 0 else {
+                if transfers[index].state != .waiting("Waiting for a free slot") {
+                    transfers[index].state = .waiting("Waiting for a free slot")
+                }
+                continue
+            }
+            free -= 1
+            transfers[index].state = .connecting
+            let id = transfers[index].id
+            Task { await requestDownload(id) }
+        }
+    }
+
+    /// Moves downloads in the list; waiting ones start from the top.
+    func moveTransfers(from source: IndexSet, to destination: Int) {
+        let source = IndexSet(source.filter { transfers.indices.contains($0) })
+        guard !source.isEmpty else { return }
+        transfers.move(fromOffsets: source, toOffset: min(max(0, destination), transfers.count))
+    }
+
+    /// Puts a download at the top, so it is the next to start.
+    func downloadNext(_ id: UUID) {
+        guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
+        let transfer = transfers.remove(at: index)
+        transfers.insert(transfer, at: 0)
+    }
+
+    func pause(_ id: UUID) {
+        guard let transfer = transfers.first(where: { $0.id == id }), transfer.state.isActive else { return }
+        stopFlags.insert(id)
+        update(id) {
+            $0.state = .paused
+            $0.token = nil
+        }
+    }
+
+    func resume(_ id: UUID) {
+        guard transfers.first(where: { $0.id == id })?.state == .paused else { return }
+        stopFlags.remove(id)
+        resumeAttempts[id] = nil
+        update(id) { $0.state = .waiting("Waiting to resume") }
+    }
+
+    func pauseAll() {
+        for transfer in transfers where transfer.state.isActive { pause(transfer.id) }
+    }
+
+    func resumeAll() {
+        for transfer in transfers where transfer.state == .paused { resume(transfer.id) }
+    }
+
+    /// Marks a download failed and, if Auto-retry is on, moves it to
+    /// another user sharing the same file.
+    private func fail(_ id: UUID, _ reason: String) {
+        update(id) { if $0.state.isActive { $0.state = .failed(reason) } }
+        retryElsewhere(id)
+    }
+
+    private func retryElsewhere(_ id: UUID) {
+        guard autoRetry, let transfer = transfers.first(where: { $0.id == id }),
+              case .failed = transfer.state else { return }
+        // Catalogue fetches pick their own next source.
+        for state in fetches.values {
+            if case .downloading(let ids) = state, ids.contains(id) { return }
+        }
+        let tries = retried[id, default: 0]
+        guard tries < 3 else { return }
+        let original = transfer.result
+        let tried = Set(transfers.filter { $0.result.title == original.title }.map(\.result.username))
+        let alternative = pool.last { candidate in
+            candidate.title.caseInsensitiveCompare(original.title) == .orderedSame
+                && candidate.fileExtension == original.fileExtension
+                && !tried.contains(candidate.username)
+                && abs(Double(candidate.size) - Double(original.size)) <= Double(original.size) * 0.03
+        }
+        guard let alternative else { return }
+        let meta = transferMeta.removeValue(forKey: id)
+        let newID = download(alternative, play: transfer.playWhenFinished, meta: meta)
+        retried[newID] = tries + 1
+        update(id) { $0.state = .failed("Moved to \(alternative.username)") }
     }
 
     // MARK: Session
@@ -313,10 +556,11 @@ final class SoulseekClient: ObservableObject {
             transfers[index].playWhenFinished = transfers[index].playWhenFinished || play
             return transfers[index].id
         }
-        let transfer = SlskTransfer(result: result, size: result.size, playWhenFinished: play)
-        transfers.insert(transfer, at: 0)
+        var transfer = SlskTransfer(result: result, size: result.size, playWhenFinished: play)
+        transfer.state = .waiting("Waiting to start")
         if let meta { transferMeta[transfer.id] = meta }
-        Task { await requestDownload(transfer.id) }
+        // Inserting starts it (or queues it) through the download queue.
+        transfers.insert(transfer, at: 0)
         return transfer.id
     }
 
@@ -628,11 +872,16 @@ final class SoulseekClient: ObservableObject {
     /// Waits until a transfer is receiving data (true) or has failed, been
     /// denied or not started in time (false).
     private func supervise(_ ids: [UUID]) async -> Bool {
-        let started = Date()
+        var started = Date()
         while true {
             try? await Task.sleep(for: .seconds(2))
             let watched = transfers.filter { ids.contains($0.id) }
             guard !watched.isEmpty else { return false }
+            // Time waiting in our own queue (or for Wi-Fi) doesn't count.
+            if watched.allSatisfy({ if case .waiting = $0.state { return true } else { return false } }) {
+                started = Date()
+                continue
+            }
             if watched.contains(where: {
                 if case .completed = $0.state { return true }
                 return $0.received > 0
@@ -716,7 +965,7 @@ final class SoulseekClient: ObservableObject {
     }
 
     func clearFinished() {
-        transfers.removeAll { !$0.state.isActive }
+        transfers.removeAll { !$0.state.isActive && $0.state != .paused }
     }
 
     private func requestDownload(_ id: UUID) async {
@@ -732,7 +981,8 @@ final class SoulseekClient: ObservableObject {
             try? await Task.sleep(for: .seconds(5))
             update(id) { if $0.state == .requested { $0.state = .queued(position: nil) } }
         } catch {
-            update(id) { $0.state = .failed(error.localizedDescription) }
+            guard transfers.first(where: { $0.id == id })?.state.isActive == true else { return }
+            fail(id, error.localizedDescription)
         }
     }
 
@@ -1065,6 +1315,9 @@ final class SoulseekClient: ObservableObject {
                 acceptSearchResponse(inflated)
             }
 
+        case 5: // SharedFileListResponse, after we asked to browse.
+            if case .loading = browses[user] { receivedShares(reader.rest(), from: user) }
+
         case 4: // GetSharedFileList: we share nothing.
             var body = SlskWriter()
             body.u32(0)
@@ -1117,16 +1370,23 @@ final class SoulseekClient: ObservableObject {
 
         case 46: // UploadFailed
             guard let filename = try? reader.string() else { return }
-            updateTransfers(user: user, filename: filename) { $0.state = .failed("\(user) couldn't send the file.") }
+            failTransfers(user: user, filename: filename, "\(user) couldn't send the file.")
 
         case 50: // UploadDenied
             guard let filename = try? reader.string() else { return }
             let reason = (try? reader.string()) ?? "Denied"
-            updateTransfers(user: user, filename: filename) { $0.state = .failed("Denied: \(reason)") }
+            failTransfers(user: user, filename: filename, "Denied: \(reason)")
 
         default:
             break
         }
+    }
+
+    private func failTransfers(user: String, filename: String, _ reason: String) {
+        let ids = transfers.filter {
+            $0.result.username == user && $0.result.filename == filename && $0.state.isActive
+        }.map(\.id)
+        ids.forEach { fail($0, reason) }
     }
 
     private func updateTransfers(user: String, filename: String, _ change: (inout SlskTransfer) -> Void) {
@@ -1225,7 +1485,9 @@ final class SoulseekClient: ObservableObject {
                 $0.received = resumeFrom
             }
 
-            try await Self.receiveFile(from: socket, size: transfer.size, offset: resumeFrom, to: destination) { [weak self] received, speed in
+            let flags = stopFlags
+            try await Self.receiveFile(from: socket, size: transfer.size, offset: resumeFrom, to: destination,
+                                       shouldStop: { flags.contains(id) }) { [weak self] received, speed in
                 Task { @MainActor in self?.noteProgress(id, received: received, speed: speed) }
             }
             socket.close()
@@ -1240,6 +1502,8 @@ final class SoulseekClient: ObservableObject {
         } catch {
             socket.close()
             guard let transferID else { return }
+            // Paused by you: keep the partial file and wait.
+            if transfers.first(where: { $0.id == transferID })?.state == .paused { return }
             // Ask the uploader again and continue from the partial file.
             let attempts = resumeAttempts[transferID, default: 0]
             if attempts < 3, transfers.first(where: { $0.id == transferID })?.state.isActive == true {
@@ -1253,7 +1517,7 @@ final class SoulseekClient: ObservableObject {
                     await requestDownload(transferID)
                 }
             } else {
-                update(transferID) { $0.state = .failed("The transfer was interrupted. Tap to retry.") }
+                fail(transferID, "The transfer was interrupted. Tap to retry.")
             }
         }
     }
@@ -1263,6 +1527,7 @@ final class SoulseekClient: ObservableObject {
         size: UInt64,
         offset: UInt64,
         to destination: URL,
+        shouldStop: @escaping @Sendable () -> Bool,
         progress: @escaping @Sendable (UInt64, Double) -> Void
     ) async throws {
         let fileManager = FileManager.default
@@ -1281,6 +1546,7 @@ final class SoulseekClient: ObservableObject {
         var smoothedSpeed: Double?
         do {
             while received < size {
+                if shouldStop() { throw CancellationError() }
                 let wanted = Int(min(UInt64(256 * 1024), size - received))
                 let chunk = try await socket.receiveSome(maximum: wanted)
                 guard !chunk.isEmpty else { continue }

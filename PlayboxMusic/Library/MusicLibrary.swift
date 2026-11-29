@@ -657,6 +657,47 @@ final class MusicLibrary: ObservableObject {
         }
     }
 
+    // MARK: Auto-tagging downloads
+
+    var autoTagDownloads: Bool {
+        get { UserDefaults.standard.object(forKey: "downloads.autoTag") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "downloads.autoTag") }
+    }
+
+    /// After a download: finds the song in the catalogue when nothing told
+    /// us what it is, and saves the album cover next to the file.
+    func autoTag(_ url: URL, meta: TrackMeta?) async {
+        guard autoTagDownloads else { return }
+        var details = meta
+        if meta == nil {
+            let tags = await TagReader.meta(for: url)
+            let wanted = MusicText.clean(tags.title).lowercased()
+            let term = MusicText.clean([tags.artist, tags.title].compactMap { $0 }.joined(separator: " "))
+            if !term.isEmpty, !wanted.isEmpty,
+               let items = try? await ITunesCatalog.search(term, entity: "song", limit: 5),
+               let item = items.first(where: { MusicText.clean($0.trackName ?? "").lowercased() == wanted }) {
+                var found = item.trackMeta()
+                if found.title.isEmpty { found.title = tags.title }
+                details = found
+                // Keep anything saved meanwhile, filling only the gaps.
+                let current = metadata[key(for: url)]
+                found.artist = current?.artist ?? found.artist
+                found.album = current?.album ?? found.album
+                setMeta(found, for: url)
+            }
+        }
+        guard let artwork = details?.artworkURL, !artwork.isFileURL else { return }
+        let folder = url.deletingLastPathComponent()
+        // Loose songs share the top folder; a cover there would show for all.
+        guard folder.standardizedFileURL.path != root.standardizedFileURL.path else { return }
+        let images = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
+        guard images.isEmpty,
+              let (data, response) = try? await URLSession.shared.data(from: artwork),
+              (response as? HTTPURLResponse)?.statusCode == 200, UIImage(data: data) != nil else { return }
+        try? data.write(to: folder.appendingPathComponent("cover.jpg"), options: .atomic)
+    }
+
     // MARK: Playlist covers
 
     private var coversFolder: URL { root.appendingPathComponent(".covers", isDirectory: true) }

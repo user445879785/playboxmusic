@@ -75,6 +75,7 @@ struct MusicContentView: View {
             player.onRecordingSaved = { [library] _ in Task { await library.refresh() } }
             client.onDownloadFinished = { [library, player] url, play, meta in
                 if let meta { library.setMeta(meta, for: url) }
+                Task { await library.autoTag(url, meta: meta) }
                 Task {
                     await library.refresh()
                     guard play else { return }
@@ -87,6 +88,13 @@ struct MusicContentView: View {
                 }
             }
             await reconnectIfNeeded()
+        }
+        // Wishlist searches run again every 15 minutes while the app is open.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                await client.checkWishlist(client.wishlist)
+            }
         }
         // Details read after a song started (tags, catalog) reach the player.
         .onReceive(library.$metadata.dropFirst().receive(on: DispatchQueue.main)) { _ in player.refreshMeta() }

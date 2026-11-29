@@ -289,11 +289,22 @@ struct MusicSearchView: View {
                     }
                 }
             } else if client.isConnected && client.results.isEmpty && !client.isSearching {
+                if !submitted.isEmpty {
+                    ContentUnavailableView {
+                        Label("Nothing Found Yet", systemImage: "music.magnifyingglass")
+                    } description: {
+                        Text("Nobody shares \u{201C}\(submitted)\u{201D} right now.")
+                    } actions: {
+                        Button("Add to Wishlist") { client.wishlist.add(submitted) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else {
                 ContentUnavailableView(
                     "Search Soulseek",
                     systemImage: "music.magnifyingglass",
                     description: Text("Try an artist and album or track title. Results arrive from peers over a few seconds.")
                 )
+                }
             }
         }
         .navigationTitle("Search")
@@ -441,6 +452,11 @@ struct MusicSearchView: View {
                             Text("Any size").tag(0)
                             ForEach([10, 25, 50, 100, 500], id: \.self) { Text("Up to \($0) MB").tag($0) }
                         }
+                        if !submitted.isEmpty {
+                            Button {
+                                client.wishlist.add(submitted)
+                            } label: { Label("Add \u{201C}\(submitted)\u{201D} to Wishlist", systemImage: "sparkle.magnifyingglass") }
+                        }
                         if filtersOn {
                             Button("Clear Filters", role: .destructive) {
                                 formatFilter = ""
@@ -496,6 +512,7 @@ struct MusicSearchView: View {
 private struct ResultRow: View {
     @EnvironmentObject private var client: SoulseekClient
     let result: SlskSearchResult
+    @State private var browsing: BrowseTarget?
 
     private var transfer: SlskTransfer? {
         client.transfers.first { $0.result.id == result.id }
@@ -535,6 +552,14 @@ private struct ResultRow: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Download")
+        }
+        .contextMenu {
+            Button { browsing = BrowseTarget(user: result.username) } label: {
+                Label("Browse \(result.username)'s Files", systemImage: "person.crop.rectangle.stack")
+            }
+        }
+        .sheet(item: $browsing) { target in
+            NavigationStack { BrowseUserView(user: target.user) }.environmentObject(client)
         }
     }
 }
@@ -581,6 +606,7 @@ private struct FolderRow: View {
     @EnvironmentObject private var client: SoulseekClient
     let files: [SlskSearchResult]
     @State private var expanded = false
+    @State private var browsing: BrowseTarget?
 
     private var first: SlskSearchResult { files[0] }
 
@@ -611,6 +637,14 @@ private struct FolderRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Download all \(files.count) files")
             }
+        }
+        .contextMenu {
+            Button { browsing = BrowseTarget(user: first.username) } label: {
+                Label("Browse \(first.username)'s Files", systemImage: "person.crop.rectangle.stack")
+            }
+        }
+        .sheet(item: $browsing) { target in
+            NavigationStack { BrowseUserView(user: target.user) }.environmentObject(client)
         }
     }
 }

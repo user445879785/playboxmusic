@@ -246,6 +246,8 @@ struct CollectionView: View {
     @State private var labels: [URL: Set<String>] = [:]
     @State private var editingRules: RulePlaylist?
     @State private var details: DetailsTarget?
+    @State private var completing = false
+    @Environment(\.soulseek) private var soulseek
     @State private var working = false
 
     private var folderPath: String? {
@@ -335,6 +337,9 @@ struct CollectionView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    if case .album = collection, !tracks.isEmpty {
+                        Button { completing = true } label: { Label("Find Missing Songs", systemImage: "rectangle.stack.badge.plus") }
+                    }
                     if case .artist(let name) = collection {
                         Button {
                             Task {
@@ -362,6 +367,13 @@ struct CollectionView: View {
         }
         .sheet(item: $editingRules) { playlist in
             RulePlaylistEditor(playlist: playlist).environmentObject(library)
+        }
+        .sheet(isPresented: $completing) {
+            if case .album(let name) = collection {
+                AlbumCompleterView(album: name, tracks: tracks)
+                    .environmentObject(library)
+                    .soulseekObjects(soulseek)
+            }
         }
         .sheet(item: $details) { target in
             TagEditorView(tracks: target.tracks).environmentObject(library)

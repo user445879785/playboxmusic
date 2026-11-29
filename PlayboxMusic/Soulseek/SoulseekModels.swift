@@ -65,6 +65,10 @@ enum SlskAudio {
 
 struct SlskTransfer: Identifiable, Equatable, Sendable {
     enum State: Equatable, Sendable {
+        /// Waiting here for a free slot (or for Wi-Fi) before asking.
+        case waiting(String)
+        /// Stopped by you; resumes from what is already downloaded.
+        case paused
         case connecting
         case requested
         case queued(position: UInt32?)
@@ -74,7 +78,7 @@ struct SlskTransfer: Identifiable, Equatable, Sendable {
 
         var isActive: Bool {
             switch self {
-            case .completed, .failed: false
+            case .completed, .failed, .paused: false
             default: true
             }
         }
@@ -95,6 +99,8 @@ struct SlskTransfer: Identifiable, Equatable, Sendable {
 
     var statusText: String {
         switch state {
+        case .waiting(let why): why
+        case .paused: received > 0 ? "Paused at \(String(format: "%.0f%%", progress * 100)) · tap to resume" : "Paused · tap to resume"
         case .connecting: "Connecting to \(result.username)…"
         case .requested: "Requested"
         case .queued(let position):
