@@ -122,7 +122,7 @@ struct HomeView: View {
                         Spacer(minLength: 0)
                         if player.current == track { PlayingBars(active: player.isPlaying).padding(.trailing, 8) }
                     }
-                    .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(PressScaleStyle())
@@ -178,7 +178,7 @@ struct HomeView: View {
             Image(systemName: "chevron.right").foregroundStyle(.secondary)
         }
         .padding(14)
-        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func startRadio(_ artist: String?, seed: Track? = nil) {
@@ -366,7 +366,7 @@ struct StatsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var recap: some View {

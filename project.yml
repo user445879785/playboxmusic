@@ -50,6 +50,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.playboxapp.music
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Puts the other icons in the app too, for Settings › Appearance.
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         GENERATE_INFOPLIST_FILE: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Manual

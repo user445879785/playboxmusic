@@ -177,7 +177,7 @@ struct QualitySheet: View {
                 Label("Download", systemImage: "arrow.down.circle.fill")
                     .font(.headline)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
-                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             Button { start(play: true) } label: {
                 Label("Download & Play", systemImage: "play.fill")

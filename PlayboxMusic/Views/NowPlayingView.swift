@@ -25,6 +25,7 @@ struct NowPlayingView: View {
     @State private var showLyrics = false
     @State private var lyrics: [LyricLine] = []
     @State private var lyricsLoading = false
+    @AppStorage("nowplaying.animatedBackground") private var animatedBackdrop = true
 
     enum Sheet: String, Identifiable {
         case queue, mix, equalizer, effects, cues, album
@@ -130,7 +131,17 @@ struct NowPlayingView: View {
 
     // MARK: Sections
 
+    @ViewBuilder
     private var backdrop: some View {
+        if animatedBackdrop {
+            AnimatedBackdrop(artwork: player.artwork, tint: player.artworkColor ?? Color(white: 0.22))
+                .ignoresSafeArea()
+        } else {
+            staticBackdrop
+        }
+    }
+
+    private var staticBackdrop: some View {
         let tint = player.artworkColor ?? Color(white: 0.22)
         return ZStack {
             Color.black
@@ -212,6 +223,7 @@ struct NowPlayingView: View {
                   systemImage: player.isRecording ? "stop.circle" : "record.circle")
         }
         Button { sheet = .effects } label: { Label("Speed & Reverb", systemImage: "dial.medium") }
+        Toggle(isOn: $animatedBackdrop) { Label("Moving Background", systemImage: "sparkles.rectangle.stack") }
         Menu {
             ForEach([10, 20, 30, 45, 60], id: \.self) { minutes in
                 Button("\(minutes) Minutes") { player.setSleepTimer(minutes: minutes) }
@@ -520,8 +532,32 @@ private struct CoverView<MenuContent: View>: View {
     @GestureState private var touching = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// The songs either side, peeking in as you swipe (a cover carousel).
+    private var neighbours: some View {
+        let previous = player.queue[safe: player.index - 1]
+        let next = player.upcoming
+        let reveal = reduceMotion ? 0 : min(1, abs(dragOffset) / 50)
+        return ZStack {
+            if let previous {
+                ArtworkThumbnail(track: previous, size: side, cornerRadius: 12)
+                    .scaleEffect(0.86)
+                    .offset(x: -(side + 18))
+                    .opacity(dragOffset > 0 ? reveal : 0)
+            }
+            if let next {
+                ArtworkThumbnail(track: next, size: side, cornerRadius: 12)
+                    .scaleEffect(0.86)
+                    .offset(x: side + 18)
+                    .opacity(dragOffset < 0 ? reveal : 0)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     var body: some View {
         ZStack {
+            neighbours
             Group {
                 if let artwork = player.artwork {
                     Image(uiImage: artwork).resizable().scaledToFill()
@@ -1300,5 +1336,53 @@ private struct EffectsButton: View {
         }
         .accessibilityLabel("Speed and reverb")
         .accessibilityValue(effects.isOn ? (effects.preset?.rawValue ?? "Custom") : "Off")
+    }
+}
+
+/// Slow-moving colour from the cover behind Now Playing, like Apple
+/// Music: four soft blobs in the artwork's colours drifting over black.
+private struct AnimatedBackdrop: View {
+    let artwork: UIImage?
+    let tint: Color
+    @State private var colours: [Color] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let palette = colours.isEmpty ? [tint, tint.opacity(0.7), tint.opacity(0.5), tint.opacity(0.8)] : colours
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || scenePhase != .active)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            GeometryReader { proxy in
+                let size = proxy.size
+                ZStack {
+                    Color.black
+                    ForEach(0..<4, id: \.self) { index in
+                        let speed = 0.05 + Double(index) * 0.017
+                        let phase = Double(index) * 1.7
+                        let x = size.width * (0.5 + 0.38 * cos(time * speed + phase))
+                        let y = size.height * (0.38 + 0.3 * sin(time * speed * 1.3 + phase * 0.8))
+                        Circle()
+                            .fill(palette[index % palette.count])
+                            .frame(width: size.width * 1.05, height: size.width * 1.05)
+                            .position(x: x, y: y)
+                            .opacity(0.75)
+                    }
+                    // Darker towards the controls, so they stay readable.
+                    LinearGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.75)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .blur(radius: 70)
+                .drawingGroup()
+            }
+        }
+        .animation(.easeInOut(duration: 1.2), value: colours)
+        .task(id: artwork.map { ObjectIdentifier($0) }) {
+            guard let artwork else {
+                colours = []
+                return
+            }
+            let found = await Task.detached(priority: .utility) { ArtworkPalette.colors(of: artwork) }.value
+            colours = found
+        }
     }
 }

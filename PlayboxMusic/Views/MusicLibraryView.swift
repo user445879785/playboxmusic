@@ -200,7 +200,7 @@ struct MusicLibraryView: View {
                     Button { withAnimation(.snappy(duration: 0.2)) { chip = nil } } label: {
                         Image(systemName: "xmark").font(.footnote.weight(.bold))
                             .frame(width: 34, height: 34)
-                            .background(Color(white: 0.17), in: Circle())
+                            .background(Color.surface, in: Circle())
                     }
                     .accessibilityLabel("Show everything")
                     .transition(.scale.combined(with: .opacity))
@@ -212,7 +212,7 @@ struct MusicLibraryView: View {
                         Text(option.rawValue).font(.subheadline.weight(.medium))
                             .padding(.horizontal, 16).frame(height: 34)
                             .foregroundStyle(chip == option ? Color.black : Color.primary)
-                            .background(chip == option ? Color.brand : Color(white: 0.17), in: Capsule())
+                            .background(chip == option ? Color.brand : Color.surface, in: Capsule())
                     }
                 }
             }

@@ -44,13 +44,13 @@ struct TrackFacts: View {
             Text(analysis?.bpm.map { "\($0.rounded().safeInt) bpm" } ?? "– bpm")
                 .font(.subheadline)
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(analysis?.bpm == nil ? 0.35 : 0.9))
+                .foregroundStyle(.primary.opacity(analysis?.bpm == nil ? 0.35 : 0.9))
             HStack(spacing: 6) {
                 if let key = analysis?.key { KeyBadge(key: key) }
                 Text(analysis.map { Self.format($0.duration) } ?? "")
                     .font(.subheadline)
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.secondary)
             }
         }
         .animation(.easeOut(duration: 0.25), value: analysis?.bpm)
@@ -138,13 +138,13 @@ struct ChipLabel: View {
             if let symbol { Image(systemName: symbol).font(.subheadline.weight(.semibold)) }
             Text(title).font(.subheadline.weight(.semibold))
         }
-        .foregroundStyle(selected ? .black : .white)
+        .foregroundStyle(selected ? Color.onPrimary : Color.primary)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(selected ? Color.white : Color(white: 0.17), in: Capsule())
+        .background(selected ? Color.primary : Color.surface, in: Capsule())
         .overlay {
             if ring {
-                Capsule().strokeBorder(.white.opacity(0.9), lineWidth: 2).padding(-3)
+                Capsule().strokeBorder(.primary.opacity(0.9), lineWidth: 2).padding(-3)
             }
         }
         .padding(ring ? 3 : 0)
@@ -155,6 +155,30 @@ struct ChipLabel: View {
 /// Picks a rich background colour from album artwork.
 enum ArtworkPalette {
     private static let context = CIContext(options: [.workingColorSpace: NSNull()])
+
+    /// Four colours, one from each quarter of the cover, for moving backgrounds.
+    static func colors(of image: UIImage) -> [Color] {
+        guard let input = CIImage(image: image) else { return [] }
+        let extent = input.extent
+        let half = CGSize(width: extent.width / 2, height: extent.height / 2)
+        let quarters = [CGPoint(x: 0, y: half.height), CGPoint(x: half.width, y: half.height),
+                        CGPoint(x: 0, y: 0), CGPoint(x: half.width, y: 0)]
+        return quarters.compactMap { origin in
+            let filter = CIFilter.areaAverage()
+            filter.inputImage = input
+            filter.extent = CGRect(origin: CGPoint(x: extent.minX + origin.x, y: extent.minY + origin.y), size: half)
+            guard let output = filter.outputImage else { return nil }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+            let average = UIColor(red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255,
+                                  blue: CGFloat(pixel[2]) / 255, alpha: 1)
+            var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+            average.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+            return Color(hue: Double(hue), saturation: Double(min(1, saturation * 1.3 + 0.1)),
+                         brightness: Double(min(max(brightness, 0.35), 0.75)))
+        }
+    }
 
     static func color(of image: UIImage) -> Color? {
         guard let input = CIImage(image: image) else { return nil }
@@ -209,4 +233,14 @@ extension Double {
         guard isFinite else { return 0 }
         return Int(Swift.min(Swift.max(self, Double(Int.min / 2)), Double(Int.max / 2)))
     }
+}
+
+extension Color {
+    /// Chips, cards and placeholders: a lifted grey in dark mode, a soft
+    /// grey in light mode.
+    static let surface = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.9, alpha: 1)
+    })
+    /// Text on a `Color.primary` fill (selected chips).
+    static let onPrimary = Color(uiColor: .systemBackground)
 }

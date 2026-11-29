@@ -594,7 +594,7 @@ private struct QualityChips: View {
                 if count > 0 { Text("\(count)").font(.caption2).monospacedDigit().opacity(0.7) }
             }
             .padding(.horizontal, 11).padding(.vertical, 7)
-            .background(on ? Color.brand.opacity(0.9) : Color.white.opacity(0.1), in: Capsule())
+            .background(on ? Color.brand.opacity(0.9) : Color.primary.opacity(0.1), in: Capsule())
             .foregroundStyle(on ? .black : .primary)
         }
         .buttonStyle(PressScaleStyle())

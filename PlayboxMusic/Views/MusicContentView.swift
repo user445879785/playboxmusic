@@ -51,8 +51,12 @@ struct MusicContentView: View {
                 // Sits on the screen's edge and stays put (behind) when the keyboard opens.
                 .ignoresSafeArea(edges: .bottom)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(appearance.colorScheme)
         .tint(.brand)
+        // A tab switched off in Settings can't stay selected.
+        .onChange(of: appearance.visibleTabs) { _, visible in
+            if !visible.contains(tab), let first = visible.first { tab = first }
+        }
         .environmentObject(updater)
         .sheet(item: $updater.prompt) { release in
             UpdateSheet(release: release).environmentObject(updater)
@@ -152,15 +156,12 @@ private struct DockLayer: View {
 
     var body: some View {
         let scale = appearance.dockScale
-        GlassDock(tabs: [
-            ChromeTab(id: "home", title: "Home", symbol: "house"),
-            ChromeTab(id: "search", title: "Search", symbol: "magnifyingglass"),
-            ChromeTab(id: "downloads", title: "Downloads", symbol: "arrow.down.circle", badge: badge.active),
-            ChromeTab(id: "library", title: "Library", symbol: "music.note.list"),
-            ChromeTab(id: "settings", title: "Settings", symbol: "gearshape")
-        ], selection: $selection, accent: Color(uiColor: appearance.accentUIColor),
+        GlassDock(tabs: appearance.visibleTabs.map { id in
+            ChromeTab(id: id, title: Appearance.tabTitle(id), symbol: Appearance.tabSymbol(id),
+                      badge: id == "downloads" ? badge.active : 0)
+        }, selection: $selection, accent: Color(uiColor: appearance.accentUIColor),
            accentKey: appearance.accentHex,
-           transparency: appearance.dockTransparency, scale: scale)
+           transparency: appearance.dockTransparency, scale: scale, showLabels: appearance.dockLabels)
         .frame(height: GlassDock.baseHeight * scale)
         .padding(.horizontal, 14)
         .padding(.bottom, bottom)

@@ -80,7 +80,7 @@ struct LibraryEntryRow: View {
             if let track {
                 ArtworkThumbnail(track: track, size: 64, cornerRadius: 32)
             } else {
-                Circle().fill(Color(white: 0.16)).frame(width: 64, height: 64)
+                Circle().fill(Color.surface).frame(width: 64, height: 64)
                     .overlay(Image(systemName: "person.fill").foregroundStyle(.secondary))
             }
         }
@@ -432,7 +432,7 @@ struct SongFilterBar: View {
                     Button { withAnimation(.snappy(duration: 0.2)) { selected = nil } } label: {
                         Image(systemName: "xmark").font(.footnote.weight(.bold))
                             .frame(width: 34, height: 34)
-                            .background(Color(white: 0.17), in: Circle())
+                            .background(Color.surface, in: Circle())
                     }
                     .accessibilityLabel("Show all songs")
                     .transition(.scale.combined(with: .opacity))
@@ -444,7 +444,7 @@ struct SongFilterBar: View {
                         Text(label).font(.subheadline.weight(.medium))
                             .padding(.horizontal, 16).frame(height: 34)
                             .foregroundStyle(selected == label ? Color.black : Color.primary)
-                            .background(selected == label ? Color.brand : Color(white: 0.17), in: Capsule())
+                            .background(selected == label ? Color.brand : Color.surface, in: Capsule())
                     }
                 }
             }

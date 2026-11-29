@@ -29,6 +29,8 @@ struct GlassDock: View {
     let transparency: Double
     /// 0.8 … 1.25.
     let scale: Double
+    /// Tab names under the icons.
+    var showLabels = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -94,10 +96,12 @@ struct GlassDock: View {
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
-            Text(tab.title)
-                .font(.system(size: 10.5 * scale, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+            if showLabels {
+                Text(tab.title)
+                    .font(.system(size: 10.5 * scale, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
         }
         .foregroundStyle(selected ? accent : .primary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -143,7 +147,7 @@ struct GlassDock: View {
         let solid = reduceTransparency ? 1 : min(1, max(0, 0.75 - transparency) / 0.75)
         return ZStack {
             glassCapsule.id(glassKey)
-            Capsule().fill(Color.black.opacity(solid * 0.92))
+            Capsule().fill(Color(uiColor: .systemBackground).opacity(solid * 0.92))
             // The whole dock takes a faint wash of the accent colour.
             Capsule().fill(accent.opacity(0.10 + 0.06 * (1 - solid)))
             Capsule().strokeBorder(accent.opacity(0.28), lineWidth: 1)

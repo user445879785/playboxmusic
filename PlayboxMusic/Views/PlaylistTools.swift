@@ -33,7 +33,7 @@ struct CoverFile: View {
             if let image = image ?? Self.cache.object(forKey: url as NSURL) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Color(white: 0.16)
+                Color.surface
             }
         }
         .frame(width: size, height: size)

@@ -8,6 +8,8 @@ struct EqualizerView: View {
         EqualizerForm(equalizer: player.equalizer, songTitle: player.current == nil ? nil : player.title)
             .presentationDetents([.medium, .large])
             .presentationBackground(.regularMaterial)
+            // Drawn for a dark background, also when opened from Settings.
+            .preferredColorScheme(.dark)
     }
 }
 

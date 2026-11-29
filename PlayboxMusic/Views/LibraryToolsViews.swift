@@ -111,7 +111,7 @@ private struct RuleRow: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .padding(8)
-                    .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
         .padding(.vertical, 2)

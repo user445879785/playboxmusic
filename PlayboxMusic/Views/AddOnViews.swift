@@ -173,7 +173,7 @@ private struct SourceRow: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(on ? Color.black : Color.secondary)
                     .frame(minWidth: 60, minHeight: 30)
-                    .background(on ? Color.brand : Color(white: 0.2), in: Capsule())
+                    .background(on ? Color.brand : Color.surface, in: Capsule())
             }
             .buttonStyle(PressScaleStyle())
         }
@@ -430,7 +430,7 @@ private struct GetButton: View {
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(on ? Color.secondary : Color.black)
                 .frame(minWidth: 72, minHeight: 30)
-                .background(on ? Color(white: 0.2) : Color.brand, in: Capsule())
+                .background(on ? Color.surface : Color.brand, in: Capsule())
                 .contentTransition(.opacity)
         }
         .buttonStyle(PressScaleStyle())
@@ -494,7 +494,7 @@ private struct FeaturedCard: View {
         }
         .padding(16)
         .frame(width: 260, height: 190, alignment: .leading)
-        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 
@@ -523,7 +523,7 @@ private struct AddOnDetail: View {
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(Color.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .padding(20)
             }

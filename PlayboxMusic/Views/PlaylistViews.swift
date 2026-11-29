@@ -74,7 +74,7 @@ struct PlaylistCover: View {
                 ArtworkThumbnail(track: first, size: size)
             } else {
                 RoundedRectangle(cornerRadius: size * 0.12, style: .continuous)
-                    .fill(Color(white: 0.16))
+                    .fill(Color.surface)
                     .overlay(Image(systemName: "music.note.list").foregroundStyle(.secondary))
             }
         }

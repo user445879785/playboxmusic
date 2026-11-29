@@ -51,7 +51,7 @@ struct CatalogHomeView: View {
                                 .font(.subheadline)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .background(Color(white: 0.15), in: Capsule())
+                                .background(Color.surface, in: Capsule())
                                 .buttonStyle(.plain)
                         }
                     }
@@ -85,7 +85,7 @@ struct CatalogHomeView: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity)
-                        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 10))
+                        .background(Color.surface, in: RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)
                 }
@@ -404,7 +404,7 @@ struct ArtistPicture: View {
             if let url = picture ?? (looked ? fallback : nil) {
                 CatalogArtwork(url: url, size: size)
             } else {
-                Circle().fill(Color(white: 0.16))
+                Circle().fill(Color.surface)
                     .overlay(Image(systemName: "person.fill").font(.system(size: size * 0.35)).foregroundStyle(.secondary))
             }
         }
@@ -620,7 +620,7 @@ private struct FetchButton: View {
         } else {
             let progress = owned.isEmpty ? 0 : owned.map(\.progress).reduce(0, +) / Double(owned.count)
             ZStack {
-                Circle().stroke(.white.opacity(0.18), lineWidth: 3)
+                Circle().stroke(.primary.opacity(0.18), lineWidth: 3)
                 Circle()
                     .trim(from: 0, to: max(0.03, progress))
                     .stroke(.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
@@ -658,8 +658,8 @@ struct CatalogArtwork: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                Color(white: 0.14).overlay {
-                    Image(systemName: "music.note").foregroundStyle(.white.opacity(0.35))
+                Color.surface.overlay {
+                    Image(systemName: "music.note").foregroundStyle(.secondary)
                 }
             }
         }
