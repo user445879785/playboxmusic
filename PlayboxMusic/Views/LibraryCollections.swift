@@ -9,6 +9,8 @@ enum LibraryCollection: Hashable {
     case smart(SmartPlaylist)
     case album(String)
     case artist(String)
+    case rules(UUID)
+    case folder(String)
 }
 
 /// The Library's filter chips.
@@ -239,6 +241,33 @@ struct CollectionView: View {
     @State private var editing: TransitionPair?
     @State private var filter: String?
     @State private var labels: [URL: Set<String>] = [:]
+    @State private var editingRules: RulePlaylist?
+    @State private var details: DetailsTarget?
+    @State private var working = false
+
+    private var folderPath: String? {
+        if case .folder(let path) = collection { return path }
+        return nil
+    }
+
+    private var rulePlaylist: RulePlaylist? {
+        if case .rules(let id) = collection { return library.rulePlaylists.first { $0.id == id } }
+        return nil
+    }
+
+    private func load() async {
+        if let rulePlaylist {
+            working = true
+            tracks = library.quickTracks(for: rulePlaylist)
+            let full = await library.ruleTracks(rulePlaylist)
+            if !Task.isCancelled { tracks = full }
+            working = false
+        } else if let folderPath {
+            tracks = library.tracks(inFolder: folderPath, deep: false)
+        } else {
+            tracks = library.tracks(in: collection)
+        }
+    }
 
     private var title: String {
         switch collection {
@@ -246,6 +275,8 @@ struct CollectionView: View {
         case .starred: "Starred"
         case .smart(let kind): kind.name
         case .album(let name), .artist(let name): name
+        case .rules(let id): library.rulePlaylists.first { $0.id == id }?.name ?? "Smart Playlist"
+        case .folder(let path): path.isEmpty ? "Folders" : (path.split(separator: "/").last.map(String.init) ?? path)
         case .playlist: ""
         }
     }
@@ -255,6 +286,29 @@ struct CollectionView: View {
         let shown = filter.map { chosen in tracks.filter { labels[$0.url]?.contains(chosen) == true } } ?? tracks
         List {
             CollectionHeader(title: title, tracks: shown)
+            if let folderPath {
+                ForEach(library.subfolders(of: folderPath), id: \.path) { sub in
+                    NavigationLink(value: LibraryCollection.folder(sub.path)) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sub.name).font(.body.weight(.semibold)).lineLimit(1)
+                                Text("\(sub.count) song\(sub.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "folder.fill").foregroundStyle(Color.brand)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            }
+            if working {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Checking every song against the rules…").font(.footnote).foregroundStyle(.secondary)
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
             SongFilterBar(tracks: tracks, selected: $filter, labels: $labels)
             ForEach(Array(shown.enumerated()), id: \.element.id) { offset, track in
                 let starred = library.isFavourite(track)
@@ -270,10 +324,37 @@ struct CollectionView: View {
                     Button { library.setFavourite(track, !starred) } label: {
                         Label(starred ? "Unstar" : "Star", systemImage: starred ? "star.slash" : "star")
                     }
+                    EditDetailsButton { details = DetailsTarget(tracks: [track]) }
                 }
             }
         }
         .listStyle(.plain)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    if let rulePlaylist {
+                        Button { editingRules = rulePlaylist } label: { Label("Edit Rules", systemImage: "slider.horizontal.3") }
+                        Button(role: .destructive) {
+                            library.deleteRulePlaylist(rulePlaylist.id)
+                        } label: { Label("Delete Smart Playlist", systemImage: "trash") }
+                    }
+                    if !tracks.isEmpty {
+                        Button { details = DetailsTarget(tracks: tracks) } label: {
+                            Label("Edit Details of All \(tracks.count)", systemImage: "pencil")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("More")
+            }
+        }
+        .sheet(item: $editingRules) { playlist in
+            RulePlaylistEditor(playlist: playlist).environmentObject(library)
+        }
+        .sheet(item: $details) { target in
+            TagEditorView(tracks: target.tracks).environmentObject(library)
+        }
         .scrollContentBackground(.hidden)
         .background { CollectionBackdrop() }
         .overlay {
@@ -292,10 +373,10 @@ struct CollectionView: View {
         }
         // Worked out when the page opens (and when songs or stars change),
         // so the list doesn't reshuffle under your finger.
-        .onAppear { tracks = library.tracks(in: collection) }
-        .onChange(of: library.tracks.count) { _, _ in tracks = library.tracks(in: collection) }
+        .task(id: library.rulePlaylists.first { $0.id == rulePlaylist?.id }) { await load() }
+        .onChange(of: library.tracks.count) { _, _ in Task { await load() } }
         .onChange(of: library.favourites) { _, _ in
-            if collection == .starred { tracks = library.tracks(in: collection) }
+            if collection == .starred || rulePlaylist != nil { Task { await load() } }
         }
     }
 }

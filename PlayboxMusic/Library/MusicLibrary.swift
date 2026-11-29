@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Security
+import UIKit
 
 /// A passage of a song: only this part plays (seconds from the start).
 struct Clip: Hashable, Sendable {
@@ -163,6 +164,8 @@ final class MusicLibrary: ObservableObject {
         case .album(let name): return albums().first { $0.name == name }?.tracks ?? []
         case .artist(let name): return artists().first { $0.name == name }?.tracks ?? []
         case .playlist(let id): return playlists.first { $0.id == id }.map { tracks(in: $0) } ?? []
+        case .rules(let id): return rulePlaylists.first { $0.id == id }.map { quickTracks(for: $0) } ?? []
+        case .folder(let path): return tracks(inFolder: path, deep: true)
         }
     }
     /// False until the first scan of the Music folder has finished.
@@ -173,6 +176,8 @@ final class MusicLibrary: ObservableObject {
     /// Hidden songs: never played automatically until un-hidden.
     @Published private(set) var hidden: Set<String> = []
     @Published private(set) var playlists: [Playlist] = []
+    /// Smart playlists you made from rules.
+    @Published private(set) var rulePlaylists: [RulePlaylist] = []
     let root: URL
     /// The Music folder's real path, worked out once (it used to be
     /// resolved on disk for every title, star and snooze lookup).
@@ -192,6 +197,8 @@ final class MusicLibrary: ObservableObject {
     private var metadataURL: URL { root.appendingPathComponent(".playbox-metadata.json") }
 
     private var playsURL: URL { root.appendingPathComponent(".playbox-plays.json") }
+
+    private var rulesURL: URL { root.appendingPathComponent(".playbox-rules.json") }
 
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -214,6 +221,10 @@ final class MusicLibrary: ObservableObject {
         if let data = try? Data(contentsOf: playsURL),
            let saved = try? JSONDecoder().decode([String: PlayStat].self, from: data) {
             plays = saved
+        }
+        if let data = try? Data(contentsOf: rulesURL),
+           let saved = try? JSONDecoder().decode([RulePlaylist].self, from: data) {
+            rulePlaylists = saved
         }
         reload()
     }
@@ -615,6 +626,165 @@ final class MusicLibrary: ObservableObject {
             let lossless: Set<String> = ["FLAC", "ALAC", "WAV", "AIF", "AIFF", "APE", "WV"]
             return pool.filter { lossless.contains($0.fileExtension) }
         }
+    }
+
+    // MARK: Rule playlists
+
+    func playStat(for track: Track) -> PlayStat? { plays[key(for: track.url)] }
+
+    func saveRulePlaylist(_ playlist: RulePlaylist) {
+        if let index = rulePlaylists.firstIndex(where: { $0.id == playlist.id }) {
+            rulePlaylists[index] = playlist
+        } else {
+            rulePlaylists.insert(playlist, at: 0)
+        }
+        saveRules()
+    }
+
+    func deleteRulePlaylist(_ id: UUID) {
+        rulePlaylists.removeAll { $0.id == id }
+        saveRules()
+    }
+
+    private func saveRules() {
+        let snapshot = rulePlaylists, url = rulesURL
+        disk.async {
+            if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
+        }
+    }
+
+    /// The facts rules look at, for one song (tempo, key and genre are
+    /// read only when a rule needs them).
+    func ruleFacts(for track: Track, needsAnalysis: Bool, needsGenre: Bool) async -> RuleFacts {
+        let details = meta(for: track)
+        let stat = plays[key(for: track.url)]
+        var facts = RuleFacts(title: title(of: track), artist: details?.artist ?? "", album: details?.album ?? "",
+                              folder: track.folder, format: track.fileExtension, starred: isFavourite(track),
+                              plays: stat?.count ?? 0, lastPlayed: stat.map { Date(timeIntervalSince1970: $0.last) },
+                              added: track.addedAt)
+        if needsAnalysis, let analysis = await TrackAnalyzer.shared.stored(for: track.url) {
+            facts.bpm = analysis.bpm
+            facts.key = analysis.key?.camelot
+        }
+        if needsGenre {
+            let genre = await GenreResolver.shared.genre(for: track.url, artist: details?.artist, title: details?.title)
+            if genre != .unknown { facts.genre = genre.name }
+        }
+        return facts
+    }
+
+    /// The playlist's songs, every rule checked (tempo and key use songs
+    /// already measured).
+    func ruleTracks(_ playlist: RulePlaylist) async -> [Track] {
+        let needsAnalysis = playlist.rules.contains { $0.field == .bpm || $0.field == .key }
+        let needsGenre = playlist.rules.contains { $0.field == .genre }
+        var matched: [(Track, RuleFacts)] = []
+        for track in tracks where !isSkipped(track) {
+            if Task.isCancelled { return [] }
+            let facts = await ruleFacts(for: track, needsAnalysis: needsAnalysis, needsGenre: needsGenre)
+            if playlist.matches(facts) { matched.append((track, facts)) }
+        }
+        return playlist.ordered(matched)
+    }
+
+    /// The same without tempo, key and genre rules, for counts and covers.
+    func quickTracks(for playlist: RulePlaylist) -> [Track] {
+        // With "any rule" and a slow rule, a quick count would be wrong.
+        if !playlist.matchAll, playlist.rules.contains(where: { $0.field.isSlow }) { return [] }
+        let quick = playlist.withoutSlowRules
+        let matched = tracks.filter { !isSkipped($0) }.compactMap { track -> (Track, RuleFacts)? in
+            let details = meta(for: track)
+            let stat = plays[key(for: track.url)]
+            let facts = RuleFacts(title: title(of: track), artist: details?.artist ?? "", album: details?.album ?? "",
+                                  folder: track.folder, format: track.fileExtension, starred: isFavourite(track),
+                                  plays: stat?.count ?? 0, lastPlayed: stat.map { Date(timeIntervalSince1970: $0.last) },
+                                  added: track.addedAt)
+            return quick.matches(facts) ? (track, facts) : nil
+        }
+        return quick.ordered(matched)
+    }
+
+    // MARK: Editing details
+
+    /// Changes the saved title, artist, album or cover of songs. Empty
+    /// fields are left as they are.
+    func editDetails(of songs: [Track], title: String?, artist: String?, album: String?, cover: Data?) async {
+        var coverURL: URL?
+        if let cover {
+            let folder = root.appendingPathComponent(".covers", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(UUID().uuidString + ".jpg")
+            let data = UIImage(data: cover)?.jpegData(compressionQuality: 0.9) ?? cover
+            if (try? data.write(to: file, options: .atomic)) != nil { coverURL = file }
+        }
+        var next = metadata
+        for song in songs {
+            let id = key(for: song.url)
+            var meta = next[id] ?? TrackMeta(title: song.title)
+            if let title, !title.isEmpty { meta.title = title }
+            if let artist { meta.artist = artist.isEmpty ? nil : artist }
+            if let album { meta.album = album.isEmpty ? nil : album }
+            if let coverURL { meta.artworkURL = coverURL }
+            next[id] = meta
+        }
+        metadata = next
+        saveNow()
+        if coverURL != nil {
+            for song in songs { await ArtworkResolver.shared.forget(song) }
+        }
+    }
+
+    // MARK: Folders
+
+    /// Folders directly inside a folder of the Music folder ("" is the top).
+    func subfolders(of path: String) -> [(name: String, path: String, count: Int)] {
+        let prefix = path.isEmpty ? "" : path + "/"
+        var counts: [String: Int] = [:]
+        for track in tracks {
+            let id = key(for: track.url)
+            guard id.hasPrefix(prefix) else { continue }
+            let rest = id.dropFirst(prefix.count)
+            guard let slash = rest.firstIndex(of: "/") else { continue }
+            counts[String(rest[..<slash]), default: 0] += 1
+        }
+        return counts.map { (name: $0.key, path: prefix + $0.key, count: $0.value) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Songs in a folder; `deep` includes its subfolders.
+    func tracks(inFolder path: String, deep: Bool) -> [Track] {
+        let prefix = path.isEmpty ? "" : path + "/"
+        return tracks.filter { track in
+            let id = key(for: track.url)
+            guard id.hasPrefix(prefix) else { return false }
+            return deep || !id.dropFirst(prefix.count).contains("/")
+        }
+        .sorted { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
+    }
+
+    // MARK: Duplicates
+
+    /// Songs downloaded more than once (same title and artist), best copy first.
+    func duplicates() async -> [[DuplicateCopy]] {
+        var groups: [String: [Track]] = [:]
+        for track in tracks {
+            let details = meta(for: track)
+            let name = MusicText.clean(details?.title ?? track.title).lowercased()
+            guard !name.isEmpty else { continue }
+            let artist = MusicText.clean(details?.artist ?? "").lowercased()
+            groups[artist + "|" + name, default: []].append(track)
+        }
+        var result: [[DuplicateCopy]] = []
+        for (_, songs) in groups where songs.count > 1 {
+            var copies: [DuplicateCopy] = []
+            for song in songs {
+                let bytes = (try? song.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                let seconds = await TrackAnalyzer.shared.duration(for: song.url) ?? 0
+                copies.append(DuplicateCopy(track: song, bytes: bytes, seconds: seconds))
+            }
+            result.append(copies.sorted { $0.score > $1.score })
+        }
+        return result.sorted { (title(of: $0[0].track)) < (title(of: $1[0].track)) }
     }
 
     // MARK: Search

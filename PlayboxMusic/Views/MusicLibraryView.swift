@@ -14,6 +14,10 @@ struct MusicLibraryView: View {
     /// Which chip is on; nil shows everything.
     @State private var chip: LibraryFilter?
     @State private var sortByName = false
+    @State private var newRules: RulePlaylist?
+
+    /// Pages reached from the + menu.
+    enum Tool: Hashable { case duplicates }
 
     private struct FilterKey: Equatable {
         let text: String
@@ -65,6 +69,8 @@ struct MusicLibraryView: View {
                     .swipeActions {
                         if case .playlist(let id) = entry.link {
                             Button("Delete", role: .destructive) { library.deletePlaylist(id) }
+                        } else if case .rules(let id) = entry.link {
+                            Button("Delete", role: .destructive) { library.deleteRulePlaylist(id) }
                         }
                     }
                 }
@@ -98,6 +104,12 @@ struct MusicLibraryView: View {
                 Menu {
                     Button { creatingPlaylist = true } label: {
                         Label("New Playlist", systemImage: "music.note.list")
+                    }
+                    Button { newRules = RulePlaylist() } label: {
+                        Label("New Smart Playlist", systemImage: "gearshape.2")
+                    }
+                    NavigationLink(value: Tool.duplicates) {
+                        Label("Find Duplicates", systemImage: "square.on.square")
                     }
                     Button { importing = true } label: {
                         Label("Add Songs from Files", systemImage: "folder.badge.plus")
@@ -141,6 +153,14 @@ struct MusicLibraryView: View {
             } else {
                 CollectionView(collection: collection)
             }
+        }
+        .navigationDestination(for: Tool.self) { tool in
+            switch tool {
+            case .duplicates: DuplicatesView()
+            }
+        }
+        .sheet(item: $newRules) { playlist in
+            RulePlaylistEditor(playlist: playlist).environmentObject(library)
         }
         .modifier(NewPlaylistAlert(isPresented: $namingPlaylist, track: newPlaylistTrack))
         .modifier(NewPlaylistAlert(isPresented: $creatingPlaylist, track: nil))
@@ -228,6 +248,18 @@ struct MusicLibraryView: View {
                                          subtitle: "Playlist • " + songs(tracks.count),
                                          cover: .tracks(tracks), link: .playlist(playlist.id), date: playlist.created))
             }
+            for rules in library.rulePlaylists {
+                let count = library.quickTracks(for: rules).count
+                rest.append(LibraryEntry(id: "rules." + rules.id.uuidString, title: rules.name,
+                                         subtitle: count > 0 ? "Smart playlist • " + songs(count) : "Smart playlist",
+                                         cover: .symbol("gearshape.2.fill"), link: .rules(rules.id),
+                                         date: .distantFuture))
+            }
+            if !library.tracks.isEmpty, library.subfolders(of: "").count > 1 {
+                pinned.append(LibraryEntry(id: "folders", title: "Folders",
+                                           subtitle: "Browse • \(library.subfolders(of: "").count) folders",
+                                           cover: .symbol("folder.fill"), link: .folder(""), pinned: true))
+            }
             if !library.tracks.isEmpty {
                 for kind in SmartPlaylist.allCases {
                     rest.append(LibraryEntry(id: "smart." + kind.rawValue, title: kind.name,
@@ -270,6 +302,7 @@ private struct LibrarySongRow: View {
     let lyric: String?
     let onPlay: () -> Void
     let onNewPlaylist: () -> Void
+    @State private var editingDetails = false
 
     var body: some View {
         let starred = library.isFavourite(track)
@@ -343,7 +376,9 @@ private struct LibrarySongRow: View {
             } label: {
                 Label(starred ? "Unstar" : "Star", systemImage: starred ? "star.slash" : "star")
             }
+            EditDetailsButton { editingDetails = true }
         }
+        .sheet(isPresented: $editingDetails) { TagEditorView(tracks: [track]).environmentObject(library) }
     }
 }
 

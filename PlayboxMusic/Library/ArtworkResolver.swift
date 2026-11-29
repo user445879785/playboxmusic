@@ -14,7 +14,7 @@ actor ArtworkResolver {
     static let shared = ArtworkResolver()
 
     /// The pixel sizes covers are kept at: list rows, tiles, the full player.
-    enum Size: Int, Sendable {
+    enum Size: Int, Sendable, CaseIterable {
         case small = 160
         case medium = 480
         case large = 1200
@@ -67,6 +67,17 @@ actor ArtworkResolver {
         } else {
             misses = []
         }
+    }
+
+    /// Forgets a song's cover everywhere it is kept, so a new one shows.
+    func forget(_ track: Track) {
+        let id = Self.songID(track.url)
+        for size in Size.allCases {
+            Self.memory.images.removeObject(forKey: "\(id)|\(size.rawValue)" as NSString)
+            try? FileManager.default.removeItem(at: thumbnails.appendingPathComponent("\(Self.digest(id))-\(size.rawValue).jpg"))
+        }
+        misses.remove(id)
+        sessionMisses.remove(id)
     }
 
     // MARK: Asking for covers
@@ -245,6 +256,8 @@ actor ArtworkResolver {
 
     /// Downloads a cover once (kept in Caches/Artwork) and shrinks it.
     private static func remote(_ url: URL, size: Size, originals: URL) async -> UIImage? {
+        // A cover you picked yourself is a file on the phone.
+        if url.isFileURL { return shrink(contentsOf: url, to: size) }
         let file = originals.appendingPathComponent(digest(url.absoluteString) + ".jpg")
         if !FileManager.default.fileExists(atPath: file.path) {
             guard let (data, response) = try? await URLSession.shared.data(from: url),
