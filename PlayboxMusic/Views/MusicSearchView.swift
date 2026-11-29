@@ -5,6 +5,7 @@ struct MusicSearchView: View {
     @EnvironmentObject private var library: MusicLibrary
     @EnvironmentObject private var player: MusicPlayer
     @StateObject private var voice = VoiceSearch()
+    @ObservedObject private var router = AppRouter.shared
     @State private var libraryHits: [LibraryHit] = []
     /// Soulseek filters (format, bit rate, size, free slots).
     @AppStorage("search.format") private var formatFilter = ""
@@ -409,6 +410,14 @@ struct MusicSearchView: View {
             // Remember searches the user settled on.
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             if !newAlbums.isEmpty || !newSongs.isEmpty { remember(term) }
+        }
+        // A link shared from another app, Siri or a Shortcut.
+        .onChange(of: router.search, initial: true) { _, words in
+            guard let words else { return }
+            router.search = nil
+            if mode == .archive { mode = .all }
+            query = words
+            remember(words)
         }
         .navigationDestination(for: InternetArchive.Item.self) { ArchiveItemView(item: $0) }
         // Turning the Archive add-on off while on its tab goes back to the catalogue.

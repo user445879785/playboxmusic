@@ -19,6 +19,8 @@ targets:
     dependencies:
       - package: VLCKit
         product: VLCKit
+      - target: PlayboxControls
+      - target: PlayboxShare
     info:
       path: PlayboxMusic/Info.plist
       properties:
@@ -44,6 +46,10 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.audio, org.xiph.flac, public.mp3, public.mpeg-4-audio, com.microsoft.waveform-audio]
         UILaunchScreen: {}
+        # playbox:// links from the share extension, Shortcuts and Siri.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.playboxapp.music
+            CFBundleURLSchemes: [playbox]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -63,3 +69,59 @@ targets:
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
         SWIFT_COMPILATION_MODE: wholemodule
         DEAD_CODE_STRIPPING: YES
+
+  # Control Center / Lock Screen / Action button controls (iOS 18).
+  PlayboxControls:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: PlayboxControls
+      - path: PlayboxMusic/Shared/ControlIntents.swift
+    info:
+      path: PlayboxControls/Info.plist
+      properties:
+        CFBundleDisplayName: Playbox Music
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.playboxapp.music.Controls
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PLAYBOX_EXTENSION"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+
+  # "Playbox Music" in the share sheet: find a shared song link.
+  PlayboxShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PlayboxShare
+    info:
+      path: PlayboxShare/Info.plist
+      properties:
+        CFBundleDisplayName: Playbox Music
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.playboxapp.music.Share
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGNING_ALLOWED: NO
+        # Opening the app from the share sheet uses UIApplication, which
+        # App Store extensions may not; this build is installed directly.
+        APPLICATION_EXTENSION_API_ONLY: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"

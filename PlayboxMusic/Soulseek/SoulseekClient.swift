@@ -13,6 +13,7 @@ import UIKit
 /// Playbox Music shares no files; uploads are always declined.
 @MainActor
 final class SoulseekClient: ObservableObject {
+    static let shared = SoulseekClient()
     enum ConnectionState: Equatable {
         case disconnected
         case connecting

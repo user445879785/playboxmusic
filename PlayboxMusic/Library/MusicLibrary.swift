@@ -101,6 +101,7 @@ struct LibraryHit: Sendable {
 /// Lists audio files downloaded into Documents/Music (also visible in the Files app).
 @MainActor
 final class MusicLibrary: ObservableObject {
+    static let shared = MusicLibrary()
     @Published private(set) var tracks: [Track] = [] { didSet { dropIndexes() } }
     @Published private(set) var metadata: [String: TrackMeta] = [:] { didSet { dropIndexes() } }
 

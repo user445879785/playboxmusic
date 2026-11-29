@@ -2,13 +2,15 @@ import SwiftUI
 
 @main
 struct PlayboxMusicApp: App {
-    @StateObject private var client = SoulseekClient()
-    @StateObject private var library = MusicLibrary()
-    @StateObject private var player = MusicPlayer()
+    // Shared, so Siri, Shortcuts and controls reach the same player.
+    @StateObject private var client = SoulseekClient.shared
+    @StateObject private var library = MusicLibrary.shared
+    @StateObject private var player = MusicPlayer.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         CrashLog.install()
+        MainActor.assumeIsolated { PlayboxWiring.connect() }
     }
 
     var body: some Scene {

@@ -5,3 +5,5 @@ xcuserdata/
 .DS_Store
 PlayboxMusic/Info.plist
 PlayboxMusic.xcodeproj/
+PlayboxControls/Info.plist
+PlayboxShare/Info.plist

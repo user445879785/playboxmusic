@@ -12,6 +12,8 @@ on:
     branches: [main, 'claude/**']
     paths:
       - 'PlayboxMusic/**'
+      - 'PlayboxControls/**'
+      - 'PlayboxShare/**'
       - 'project.yml'
       - '.github/workflows/build-music-ipa.yml'
 

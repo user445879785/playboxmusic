@@ -13,6 +13,7 @@ struct MusicContentView: View {
     @StateObject private var updater = UpdateChecker()
 
     @ObservedObject private var appearance = Appearance.shared
+    @ObservedObject private var router = AppRouter.shared
     @State private var tab = "home"
     /// The accent the music pages were last drawn with. It follows the
     /// setting after a short pause, so dragging the colour picker doesn't
@@ -63,9 +64,30 @@ struct MusicContentView: View {
         }
         // "Open in Playbox Music" from Files, Safari downloads or AirDrop.
         .onOpenURL { url in
+            if url.scheme == "playbox" { return router.open(url) }
             guard url.isFileURL else { return }
             Task { await library.importFiles([url]) }
         }
+        .onChange(of: router.tab) { _, wanted in
+            guard let wanted else { return }
+            if !appearance.visibleTabs.contains(wanted) { appearance.hiddenTabs.removeAll { $0 == wanted } }
+            tab = wanted
+            router.tab = nil
+        }
+        .overlay(alignment: .top) {
+            if let notice = router.notice {
+                Text(notice)
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task {
+                        try? await Task.sleep(for: .seconds(3))
+                        if router.notice == notice { router.notice = nil }
+                    }
+            }
+        }
+        .animation(.snappy, value: router.notice)
         .task { await updater.checkAutomatically() }
         .task {
             crashReport = CrashLog.unseenReport()
@@ -85,25 +107,6 @@ struct MusicContentView: View {
             pageAccent = appearance.accentHex
         }
         .task {
-            player.metaProvider = { [library] track in library.meta(for: track) }
-            player.similarProvider = { [library] track, played in library.similar(to: track, excluding: played) }
-            player.skipProvider = { [library] track in library.isSkipped(track) }
-            player.playedProvider = { [library] track in library.recordPlay(track) }
-            player.onRecordingSaved = { [library] _ in Task { await library.refresh() } }
-            client.onDownloadFinished = { [library, player] url, play, meta in
-                if let meta { library.setMeta(meta, for: url) }
-                Task { await library.autoTag(url, meta: meta) }
-                Task {
-                    await library.refresh()
-                    guard play else { return }
-                    let tracks = library.tracks
-                    if let start = tracks.firstIndex(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) {
-                        player.play(tracks, startAt: start)
-                    } else {
-                        player.play([library.track(for: url)], startAt: 0)
-                    }
-                }
-            }
             await reconnectIfNeeded()
         }
         // Wishlist searches run again every 15 minutes while the app is open.

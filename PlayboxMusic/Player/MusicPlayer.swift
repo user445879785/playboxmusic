@@ -349,6 +349,7 @@ enum RepeatMode: String, CaseIterable {
 /// WMA) fall back to VLCKit without mixing or EQ.
 @MainActor
 final class MusicPlayer: ObservableObject {
+    static let shared = MusicPlayer()
     @Published private(set) var current: Track?
     @Published private(set) var isPlaying = false
     let clock = PlaybackClock()
