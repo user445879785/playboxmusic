@@ -368,6 +368,16 @@ final class MusicPlayer: ObservableObject {
     @Published private(set) var isMixing = false
     @Published private(set) var nextPlan: TransitionPlan?
     @Published var notice: String?
+    /// Four hot cues for the playing song, in seconds (saved per song).
+    @Published private(set) var cues: [Double?] = [nil, nil, nil, nil]
+    /// A section of the playing song repeating, in song seconds.
+    @Published private(set) var loop: ClosedRange<Double>?
+    /// How many beats the loop holds, for the buttons.
+    @Published private(set) var loopBeats: Int?
+    /// When recording the output started.
+    @Published private(set) var recordingSince: Date?
+    /// Told when a recording is saved into the Music folder.
+    var onRecordingSaved: ((URL) -> Void)?
 
     /// Supplies saved catalog details (title, artist, cover) for a track.
     var metaProvider: ((Track) -> TrackMeta?)?
@@ -401,6 +411,9 @@ final class MusicPlayer: ObservableObject {
     private let stretch = AVAudioUnitTimePitch()
     private let reverb = AVAudioUnitReverb()
     private var reverbRoom: SoundEffects.Room?
+    /// Stereo width, added to the chain the first time it's used.
+    private var widener: AVAudioUnitEffect?
+    private var widenerUnit: StereoWidenerUnit?
     private let decks = [AudioDeck(), AudioDeck()]
     private var active = 0
     private var vlc: VLCMediaPlayer?
@@ -423,6 +436,10 @@ final class MusicPlayer: ObservableObject {
     private var autoTrack: Track?
     private var autoTask: Task<Void, Never>?
     private var rampTask: Task<Void, Never>?
+    /// Beat grid of the playing song, for loops that land on the beat.
+    private var beatGrid: (first: Double, beat: Double)?
+    private var recordFile: AVAudioFile?
+    private var recordURL: URL?
 
     private var deck: AudioDeck { decks[active] }
     private var otherDeck: AudioDeck { decks[1 - active] }
@@ -765,6 +782,7 @@ final class MusicPlayer: ObservableObject {
         case tempo = "Tempo (BPM)"
         case key = "Key"
         case harmonic = "Smart mix order"
+        case energy = "Energy curve (build, peak, cool down)"
         var id: String { rawValue }
     }
 
@@ -807,11 +825,43 @@ final class MusicPlayer: ObservableObject {
                 last = facts[track] ?? last
             }
             sorted = chain
+        case .energy:
+            sorted = Self.energyCurve(rest, facts: facts)
         }
         originalOrder = nil
         shuffle = false
         queue.replaceSubrange((index + 1)..., with: sorted)
         preparePlan()
+    }
+
+    /// A DJ set's shape: songs build from calm to the most intense around
+    /// three quarters of the way in, then wind down. Intensity mixes tempo
+    /// and loudness; neighbours are then nudged into compatible keys.
+    private static func energyCurve(_ tracks: [Track], facts: [Track: TrackAnalysis]) -> [Track] {
+        func energy(_ track: Track) -> Double {
+            guard let analysis = facts[track] else { return 0.5 }
+            let tempo = analysis.bpm.map { min(max(($0 - 80) / 90, 0), 1) } ?? 0.5
+            let loud = min(max((analysis.loudness + 24) / 18, 0), 1)
+            return tempo * 0.6 + loud * 0.4
+        }
+        let ranked = tracks.sorted { energy($0) < energy($1) }
+        // Every fourth song (from the upper middle) is kept for the cool-down.
+        var rising: [Track] = []
+        var cooling: [Track] = []
+        for (offset, track) in ranked.enumerated() {
+            if offset % 4 == 2, offset < ranked.count - 1 { cooling.append(track) } else { rising.append(track) }
+        }
+        var order = rising + cooling.reversed()
+        // Swap a song with the next when that fixes a key clash on both sides.
+        if order.count > 3 {
+            for index in 1..<(order.count - 2) {
+                let before = facts[order[index - 1]]
+                if mixCost(before, facts[order[index]]) >= 12, mixCost(before, facts[order[index + 1]]) < 12 {
+                    order.swapAt(index, index + 1)
+                }
+            }
+        }
+        return order
     }
 
     private static func mixCost(_ a: TrackAnalysis?, _ b: TrackAnalysis?) -> Double {
@@ -826,6 +876,8 @@ final class MusicPlayer: ObservableObject {
     }
 
     private func stop() {
+        loop = nil
+        loopBeats = nil
         cancelMix()
         tickTask?.cancel()
         decks.forEach { $0.unload() }
@@ -877,6 +929,17 @@ final class MusicPlayer: ObservableObject {
     }
 
     private func setCurrent(_ track: Track, playing: Bool = true) {
+        if current != track {
+            loop = nil
+            loopBeats = nil
+            beatGrid = nil
+            cues = Self.savedCues(for: track)
+            Task { [weak self] in
+                guard let analysis = await TrackAnalyzer.shared.analysis(for: track.url),
+                      let self, self.current == track, let beat = analysis.beatLength, beat > 0.1 else { return }
+                self.beatGrid = (analysis.firstBeat ?? 0, beat)
+            }
+        }
         current = track
         currentMeta = metaProvider?(track)
         countedPlay = false
@@ -1084,7 +1147,7 @@ final class MusicPlayer: ObservableObject {
                 self?.tick()
                 // Automation runs finer while two songs are blending, and
                 // there is little to do while paused.
-                let interval = self?.mixPlan != nil ? 20 : (self?.isPlaying == true ? 50 : 250)
+                let interval = self?.loop != nil ? 8 : self?.mixPlan != nil ? 20 : (self?.isPlaying == true ? 50 : 250)
                 do { try await Task.sleep(for: .milliseconds(interval)) } catch { return }
             }
         }
@@ -1113,14 +1176,18 @@ final class MusicPlayer: ObservableObject {
             deck.timePitch.rate = restore.from + (1 - restore.from) * Float(t)
             if t >= 1 { rateRestore = nil }
         }
-        if mixPlan == nil, !userPaused, sleepTimer != .endOfSong, let plan = nextPlan, vlc == nil,
+        if let loop, mixPlan == nil, vlc == nil, deck.isActive, deck.currentTime >= loop.upperBound {
+            deck.play(from: loop.lowerBound) { [weak self] in self?.trackEnded() }
+            clock.set(elapsed: loop.lowerBound, duration: duration, running: true, jumped: true)
+        }
+        if loop == nil, mixPlan == nil, !userPaused, sleepTimer != .endOfSong, let plan = nextPlan, vlc == nil,
            deck.isActive, deck.currentTime >= plan.mixStart - Self.mixLead * speed {
             nextPlan = nil
             beginMix(plan)
         }
         // The end of a passage when no hand-over was lined up (Repeat One,
         // the last entry, or the next song still being measured).
-        if mixPlan == nil, vlc == nil, let clip = current?.clip, deck.isActive, deck.currentTime >= clip.end {
+        if loop == nil, mixPlan == nil, vlc == nil, let clip = current?.clip, deck.isActive, deck.currentTime >= clip.end {
             trackEnded()
         }
         refresh()
@@ -1155,6 +1222,137 @@ final class MusicPlayer: ObservableObject {
             clock.set(elapsed: deck.currentTime, duration: deck.duration, running: playing)
             if changed { updateNowPlaying() }
         }
+    }
+
+    // MARK: Cues & loops
+
+    private static func cueKey(_ track: Track) -> String { "cues." + track.url.lastPathComponent }
+
+    private static func savedCues(for track: Track) -> [Double?] {
+        let saved = UserDefaults.standard.array(forKey: cueKey(track)) as? [Double] ?? []
+        return (0..<4).map { slot in
+            guard saved.indices.contains(slot), saved[slot] >= 0, saved[slot].isFinite else { return nil }
+            return saved[slot]
+        }
+    }
+
+    private func saveCues() {
+        guard let current else { return }
+        UserDefaults.standard.set(cues.map { $0 ?? -1 }, forKey: Self.cueKey(current))
+    }
+
+    /// Marks the playing position as cue `slot` (0…3).
+    func setCue(_ slot: Int) {
+        guard current != nil, cues.indices.contains(slot) else { return }
+        cues[slot] = max(0, clock.elapsed(at: Date()))
+        saveCues()
+    }
+
+    func clearCue(_ slot: Int) {
+        guard cues.indices.contains(slot) else { return }
+        cues[slot] = nil
+        saveCues()
+    }
+
+    /// Jumps to a cue; while looping, the loop moves with it.
+    func jumpToCue(_ slot: Int) {
+        guard let time = cues[safe: slot] ?? nil, duration > 0 else { return }
+        if let beats = loopBeats {
+            exitLoop()
+            seek(to: time / duration)
+            startLoop(beats: beats)
+        } else {
+            seek(to: time / duration)
+        }
+        if !isPlaying { togglePlayback() }
+    }
+
+    /// Repeats `beats` beats from the beat just before the playing position.
+    func startLoop(beats: Int) {
+        guard current != nil, vlc == nil, duration > 0, beats > 0 else { return }
+        cancelMix()
+        let now = clock.elapsed(at: Date())
+        let grid = beatGrid ?? (0, 0.5)
+        let start = max(0, grid.first + ((now - grid.first) / grid.beat).rounded(.down) * grid.beat)
+        let end = min(duration - 0.05, start + Double(beats) * grid.beat)
+        guard end - start > 0.05 else { return }
+        loop = start...end
+        loopBeats = beats
+        nextPlan = nil
+        planTask?.cancel()
+    }
+
+    func exitLoop() {
+        guard loop != nil else { return }
+        loop = nil
+        loopBeats = nil
+        preparePlan()
+    }
+
+    // MARK: Recording
+
+    var isRecording: Bool { recordingSince != nil }
+
+    /// Records what you hear (both songs of a blend, EQ and effects) into
+    /// Music › Mix Recordings, as AAC.
+    func toggleRecording() {
+        if isRecording { stopRecording() } else { startRecording() }
+    }
+
+    private func startRecording() {
+        guard recordFile == nil else { return }
+        let node = engine.mainMixerNode
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, (1...2).contains(format.channelCount) else {
+            notice = "Recording isn't available on this output."
+            return
+        }
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let folder = documents.appendingPathComponent("Music/Mix Recordings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let url = folder.appendingPathComponent("Mix \(formatter.string(from: Date())).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount,
+            AVEncoderBitRateKey: 256_000
+        ]
+        guard let file = try? AVAudioFile(forWriting: url, settings: settings,
+                                          commonFormat: .pcmFormatFloat32, interleaved: false) else {
+            notice = "Couldn't start recording."
+            return
+        }
+        Self.installRecordingTap(on: node, format: format, file: file)
+        recordFile = file
+        recordURL = url
+        recordingSince = Date()
+    }
+
+    /// The tap runs on an audio thread of its own, so it's made outside the main actor.
+    nonisolated private static func installRecordingTap(on node: AVAudioMixerNode, format: AVAudioFormat,
+                                                        file: AVAudioFile) {
+        node.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            try? file.write(from: buffer)
+        }
+    }
+
+    private func stopRecording() {
+        guard recordFile != nil else { return }
+        engine.mainMixerNode.removeTap(onBus: 0)
+        recordFile = nil
+        let length = recordingSince.map { Date().timeIntervalSince($0) } ?? 0
+        recordingSince = nil
+        guard let url = recordURL else { return }
+        recordURL = nil
+        if length < 1 {
+            try? FileManager.default.removeItem(at: url)
+            notice = "Recording too short, not saved."
+            return
+        }
+        notice = "Saved \u{201C}\(url.deletingPathExtension().lastPathComponent)\u{201D} to your library"
+        onRecordingSaved?(url)
     }
 
     // MARK: Speed & Reverb
@@ -1193,7 +1391,25 @@ final class MusicPlayer: ObservableObject {
         // Up to 60 % wet: more than that washes the song away.
         reverb.wetDryMix = Float(effects.wet * 60)
         reverb.bypass = effects.wet < 0.005
+        let width = Float(effects.stereoWidth)
+        if abs(width - 1) > 0.001 { installWidener() }
+        widenerUnit?.width.value = width
+        widener?.bypass = abs(width - 1) <= 0.001
         vlc?.rate = rate
+    }
+
+    /// Puts the stereo width unit between the reverb and the output.
+    private func installWidener() {
+        guard widener == nil else { return }
+        StereoWidenerUnit.register()
+        let effect = AVAudioUnitEffect(audioComponentDescription: StereoWidenerUnit.componentDescription)
+        guard let unit = effect.auAudioUnit as? StereoWidenerUnit else { return }
+        engine.attach(effect)
+        engine.disconnectNodeOutput(reverb)
+        engine.connect(reverb, to: effect, format: nil)
+        engine.connect(effect, to: engine.mainMixerNode, format: nil)
+        widener = effect
+        widenerUnit = unit
     }
 
     // MARK: Equalizer

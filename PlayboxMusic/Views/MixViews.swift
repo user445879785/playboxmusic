@@ -668,6 +668,8 @@ private struct TransitionEditor: View {
             value.volume = nil
             value.eq = nil
             value.effect = nil
+            // A preset with its own length replaces a length set by hand.
+            if preset.bars != nil { value.bars = nil }
         }
         commit(value)
     }

@@ -70,6 +70,7 @@ struct MusicContentView: View {
             player.similarProvider = { [library] track, played in library.similar(to: track, excluding: played) }
             player.skipProvider = { [library] track in library.isSkipped(track) }
             player.playedProvider = { [library] track in library.recordPlay(track) }
+            player.onRecordingSaved = { [library] _ in Task { await library.refresh() } }
             client.onDownloadFinished = { [library, player] url, play, meta in
                 if let meta { library.setMeta(meta, for: url) }
                 Task {

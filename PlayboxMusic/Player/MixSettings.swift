@@ -95,9 +95,33 @@ enum MixPreset: String, Codable, CaseIterable, Identifiable {
     case blend = "Blend"
     case echo = "Echo"
     case cut = "Cut"
+    /// A long, gentle crossfade with an early bass swap.
+    case smooth = "Smooth"
+    /// A DJ-style 16-bar overlap that thins the old song out from below.
+    case club = "Club"
+    /// A quick radio hand-over: the old song fades, the new one is right there.
+    case radio = "Radio"
     var id: String { rawValue }
 
-    var symbol: String? { self == .auto ? "sparkles" : nil }
+    var symbol: String? {
+        switch self {
+        case .auto: "sparkles"
+        case .smooth: "water.waves"
+        case .club: "music.note.house.fill"
+        case .radio: "dot.radiowaves.left.and.right"
+        default: nil
+        }
+    }
+
+    /// The preset's own length in bars, when it has one.
+    var bars: Int? {
+        switch self {
+        case .smooth: 8
+        case .club: 16
+        case .radio: 2
+        default: nil
+        }
+    }
 
     /// Volume, EQ and effect for a fixed preset (Auto is planned per pair).
     var recipe: (volume: MixVolume, eq: MixEQ, effect: MixEffect)? {
@@ -108,6 +132,9 @@ enum MixPreset: String, Codable, CaseIterable, Identifiable {
         case .blend: return (MixVolume.crossfade, MixEQ.midBassSwap, MixEffect.none)
         case .echo: return (MixVolume.cut, MixEQ.none, MixEffect.echo)
         case .cut: return (MixVolume.cut, MixEQ.none, MixEffect.none)
+        case .smooth: return (MixVolume.crossfade, MixEQ.startBassSwap, MixEffect.none)
+        case .club: return (MixVolume.overlap, MixEQ.midBassSwap, MixEffect.highPass)
+        case .radio: return (MixVolume.fadeOut, MixEQ.none, MixEffect.none)
         }
     }
 
@@ -254,6 +281,7 @@ final class MixSettings: ObservableObject {
             eq = recipe.eq
             effect = recipe.effect
         }
+        if let value = preset.bars { bars = value }
         if let value = custom.bars { bars = value }
         if let value = custom.volume { volume = value }
         if let value = custom.eq { eq = value }

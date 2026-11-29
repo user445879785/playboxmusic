@@ -24,7 +24,7 @@ struct NowPlayingView: View {
     @State private var lyricsLoading = false
 
     enum Sheet: String, Identifiable {
-        case queue, mix, equalizer, effects, album
+        case queue, mix, equalizer, effects, cues, album
         var id: String { rawValue }
     }
 
@@ -114,6 +114,7 @@ struct NowPlayingView: View {
                     }
                 case .equalizer: EqualizerView()
                 case .effects: SoundEffectsView()
+                case .cues: CuesView()
                 case .album: AlbumLookupView(meta: player.currentMeta, fallbackTitle: player.title)
                 }
             }
@@ -146,7 +147,29 @@ struct NowPlayingView: View {
                 .buttonStyle(PressScaleStyle())
             .accessibilityLabel("Close Now Playing")
             Spacer()
-            MixStatusPill(clock: player.clock) { sheet = .mix }
+            if player.isRecording {
+                Button { sheet = .cues } label: {
+                    Label("REC", systemImage: "record.circle.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.red, in: Capsule())
+                }
+                .accessibilityLabel("Recording. Open Cues and Loops")
+            } else if player.loop != nil {
+                Button { sheet = .cues } label: {
+                    Label("Loop", systemImage: "repeat")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.brand, in: Capsule())
+                }
+                .accessibilityLabel("Looping. Open Cues and Loops")
+            } else {
+                MixStatusPill(clock: player.clock) { sheet = .mix }
+            }
             Spacer()
             Menu {
                 coverMenu
@@ -171,6 +194,12 @@ struct NowPlayingView: View {
             AddToPlaylistMenu(track: track) { namingPlaylist = true }
         }
         Button { sheet = .queue } label: { Label("Up Next", systemImage: "list.bullet") }
+        Button { sheet = .cues } label: { Label("Cues & Loops", systemImage: "circle.grid.2x2") }
+        Button { player.toggleRecording() } label: {
+            Label(player.isRecording ? "Stop Recording" : "Record Mix",
+                  systemImage: player.isRecording ? "stop.circle" : "record.circle")
+        }
+        Button { sheet = .effects } label: { Label("Speed & Reverb", systemImage: "dial.medium") }
         Menu {
             ForEach([10, 20, 30, 45, 60], id: \.self) { minutes in
                 Button("\(minutes) Minutes") { player.setSleepTimer(minutes: minutes) }

@@ -72,6 +72,9 @@ final class SoundEffects: ObservableObject {
     /// 0 (dry) … 1 (very wet).
     @Published var reverb: Double { didSet { save() } }
     @Published var room: Room { didSet { save() } }
+    /// Stereo width: 0 mono, 1 as recorded, 2 extra wide.
+    @Published var width: Double { didSet { save() } }
+    static let widthRange: ClosedRange<Double> = 0...2
 
     private let defaults = UserDefaults.standard
     private var loading = true
@@ -83,6 +86,7 @@ final class SoundEffects: ObservableObject {
         let wet = defaults.object(forKey: "effects.reverb") as? Double ?? 0
         reverb = wet.isFinite ? min(max(wet, 0), 1) : 0
         room = Room(rawValue: defaults.string(forKey: "effects.room") ?? "") ?? .largeHall
+        width = defaults.object(forKey: "effects.width") as? Double ?? 1
         loading = false
     }
 
@@ -94,7 +98,12 @@ final class SoundEffects: ObservableObject {
     /// The reverb amount, 0 … 1.
     var wet: Double { reverb.isFinite ? min(max(reverb, 0), 1) : 0 }
 
-    var isOn: Bool { abs(rate - 1) > 0.004 || wet > 0.004 }
+    /// The stereo width, 0 … 2.
+    var stereoWidth: Double {
+        width.isFinite ? min(max(width, Self.widthRange.lowerBound), Self.widthRange.upperBound) : 1
+    }
+
+    var isOn: Bool { abs(rate - 1) > 0.004 || wet > 0.004 || abs(stereoWidth - 1) > 0.004 }
 
     /// The preset these settings match, if any.
     var preset: Preset? {
@@ -120,6 +129,7 @@ final class SoundEffects: ObservableObject {
         defaults.set(keepPitch, forKey: "effects.keepPitch")
         defaults.set(reverb, forKey: "effects.reverb")
         defaults.set(room.rawValue, forKey: "effects.room")
+        defaults.set(width, forKey: "effects.width")
     }
 }
 
@@ -138,6 +148,13 @@ private struct SoundEffectsForm: View {
     @ObservedObject var effects: SoundEffects
     let usesVLC: Bool
     @Environment(\.dismiss) private var dismiss
+
+    private var widthLabel: String {
+        let value = effects.stereoWidth
+        if value < 0.01 { return "Mono" }
+        if abs(value - 1) < 0.01 { return "Normal" }
+        return "\((value * 100).rounded().safeInt)%"
+    }
 
     var body: some View {
         NavigationStack {
@@ -218,8 +235,41 @@ private struct SoundEffectsForm: View {
                 .disabled(usesVLC)
 
                 Section {
-                    Button("Reset to Normal") { withAnimation(.snappy) { effects.apply(.normal) } }
-                        .disabled(!effects.isOn)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Stereo width")
+                            Spacer()
+                            Text(widthLabel).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Text("Mono").font(.caption).foregroundStyle(.secondary)
+                            Slider(value: $effects.width, in: SoundEffects.widthRange, step: 0.05)
+                            Text("Wide").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        ForEach([("Mono", 0.0), ("Normal", 1.0), ("Wide", 1.5), ("Extra wide", 2.0)], id: \.0) { item in
+                            Button(item.0) { withAnimation(.snappy) { effects.width = item.1 } }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(abs(effects.stereoWidth - item.1) < 0.01 ? Color.brand : Color.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Stereo")
+                } footer: {
+                    Text("Mono sends the whole song to both ears, handy with one earbud. Wide spreads instruments further apart.")
+                }
+                .disabled(usesVLC)
+
+                Section {
+                    Button("Reset to Normal") {
+                        withAnimation(.snappy) {
+                            effects.apply(.normal)
+                            effects.width = 1
+                        }
+                    }
+                    .disabled(!effects.isOn)
                 }
             }
             .scrollContentBackground(.hidden)
