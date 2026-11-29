@@ -1,6 +1,9 @@
 import AVKit
 import MediaPlayer
 import SwiftUI
+#if canImport(Translation)
+import Translation
+#endif
 
 /// Full-screen player: artwork-tinted background, a large cover that
 /// slides in the direction you skip and settles back when paused, title
@@ -596,6 +599,9 @@ private struct LyricsPanel: View {
     @ObservedObject var clock: PlaybackClock
     let onSeek: (Double) -> Void
     @State private var currentIndex: Int?
+    @AppStorage("lyrics.karaoke") private var karaoke = true
+    @AppStorage("lyrics.translate") private var translate = false
+    @State private var translations: [Int: String] = [:]
 
     private struct SyncKey: Equatable {
         let lyrics: [LyricLine]
@@ -609,6 +615,8 @@ private struct LyricsPanel: View {
 
     var body: some View {
         content
+            .overlay(alignment: .topTrailing) { if !lyrics.isEmpty { options } }
+            .modifier(LyricsTranslator(lines: lyrics, enabled: translate, result: $translations))
             // Looks ten times a second for the line being sung, but only
             // redraws when it moves on (it used to redraw 20 times a second).
             .task(id: SyncKey(lyrics: lyrics, running: clock.running, jumps: clock.jumps)) {
@@ -637,12 +645,24 @@ private struct LyricsPanel: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(lyrics) { line in
-                            Text(line.text)
-                                .font(.title2.weight(.bold))
-                                .foregroundStyle(.white.opacity(line.id == currentIndex ? 1 : 0.3))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(line.id)
-                                .onTapGesture { if let time = line.time { onSeek(time) } }
+                            VStack(alignment: .leading, spacing: 4) {
+                                if karaoke, line.id == currentIndex, line.time != nil {
+                                    KaraokeLine(line: line, next: lyrics[safe: line.id + 1]?.time, clock: clock)
+                                } else {
+                                    Text(line.text)
+                                        .foregroundStyle(.white.opacity(line.id == currentIndex ? 1 : 0.3))
+                                }
+                                if translate, let translated = translations[line.id] {
+                                    Text(translated)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.white.opacity(line.id == currentIndex ? 0.75 : 0.25))
+                                }
+                            }
+                            .font(.title2.weight(.bold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(line.id)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if let time = line.time { onSeek(time) } }
                         }
                     }
                     .padding(.vertical, 40)
@@ -659,6 +679,111 @@ private struct LyricsPanel: View {
         }
     }
 }
+
+extension LyricsPanel {
+    /// Karaoke and translation switches, top right of the lyrics.
+    fileprivate var options: some View {
+        Menu {
+            Toggle(isOn: $karaoke) { Label("Word by Word", systemImage: "text.word.spacing") }
+            if #available(iOS 18.0, *) {
+                Toggle(isOn: $translate) { Label("Translate", systemImage: "translate") }
+            }
+        } label: {
+            Image(systemName: "text.bubble")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(width: 34, height: 34)
+                .background(.white.opacity(0.12), in: Circle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Lyrics options")
+    }
+}
+
+/// The line being sung, lit word by word as the song reaches each one.
+private struct KaraokeLine: View {
+    let line: LyricLine
+    let next: Double?
+    @ObservedObject var clock: PlaybackClock
+
+    var body: some View {
+        let words = line.timedWords(until: next)
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !clock.running)) { context in
+            let now = clock.elapsed(at: context.date)
+            words.enumerated().reduce(Text("")) { text, item in
+                let sung = item.element.time <= now + 0.05
+                let gap = item.offset == words.count - 1 ? "" : " "
+                return text + Text(item.element.text + gap)
+                    .foregroundColor(.white.opacity(sung ? 1 : 0.42))
+            }
+        }
+        .accessibilityLabel(line.text)
+    }
+}
+
+/// Translates the lyrics on the phone (iOS 18 and later), into the
+/// phone's language.
+private struct LyricsTranslator: ViewModifier {
+    let lines: [LyricLine]
+    let enabled: Bool
+    @Binding var result: [Int: String]
+
+    func body(content: Content) -> some View {
+        #if canImport(Translation)
+        if #available(iOS 18.0, *) {
+            content.modifier(SessionTranslator(lines: lines, enabled: enabled, result: $result))
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+#if canImport(Translation)
+@available(iOS 18.0, *)
+private struct SessionTranslator: ViewModifier {
+    let lines: [LyricLine]
+    let enabled: Bool
+    @Binding var result: [Int: String]
+    @State private var configuration: TranslationSession.Configuration?
+
+    func body(content: Content) -> some View {
+        content
+            .translationTask(configuration) { session in
+                let requests = lines
+                    .filter { !$0.text.isEmpty && $0.text != "♪" && $0.text != "♪ Instrumental ♪" }
+                    .map { TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.id)) }
+                guard !requests.isEmpty, let responses = try? await session.translations(from: requests) else { return }
+                var map: [Int: String] = [:]
+                for response in responses {
+                    guard let id = response.clientIdentifier.flatMap({ Int($0) }),
+                          response.targetText.caseInsensitiveCompare(response.sourceText) != .orderedSame else { continue }
+                    map[id] = response.targetText
+                }
+                result = map
+            }
+            .onChange(of: enabled, initial: true) { _, _ in update() }
+            .onChange(of: lines) { _, _ in update() }
+    }
+
+    private func update() {
+        result = [:]
+        guard enabled, !lines.isEmpty else {
+            configuration = nil
+            return
+        }
+        if configuration == nil {
+            configuration = TranslationSession.Configuration(target: Locale.current.language)
+        } else {
+            configuration?.invalidate()
+        }
+    }
+}
+#endif
 
 /// Scrubber and times. Draws every frame (120 Hz on ProMotion) from the
 /// playback clock without redrawing the rest of the page.

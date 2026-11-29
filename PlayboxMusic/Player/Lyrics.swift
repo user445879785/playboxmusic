@@ -5,6 +5,33 @@ struct LyricLine: Identifiable, Equatable, Codable, Sendable {
     let id: Int
     let time: Double?
     let text: String
+    /// Word timings, when the lyrics have them ("enhanced" LRC).
+    var words: [LyricWord]? = nil
+}
+
+struct LyricWord: Equatable, Codable, Sendable {
+    let time: Double
+    let text: String
+}
+
+extension LyricLine {
+    /// Words with a start time each: the lyrics' own timings, or, for lyrics
+    /// timed only by line, the line's time shared out by word length.
+    func timedWords(until next: Double?) -> [LyricWord] {
+        if let words, !words.isEmpty { return words }
+        guard let start = time else { return [] }
+        let pieces = text.split(separator: " ").map(String.init)
+        guard !pieces.isEmpty else { return [] }
+        let letters = Double(max(1, pieces.reduce(0) { $0 + $1.count }))
+        // Singers finish a line before the next one starts; keep a natural pace.
+        let gap = max(0.6, (next ?? start + 4) - start)
+        let span = min(gap * 0.85, letters * 0.14 + 0.4)
+        var at = start
+        return pieces.map { piece in
+            defer { at += span * Double(piece.count) / letters }
+            return LyricWord(time: at, text: piece)
+        }
+    }
 }
 
 /// Synced lyrics from LRCLIB (lrclib.net), a free, open lyrics database.
@@ -129,6 +156,26 @@ actor LyricsService {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
+    /// Splits "<00:12.30>Hello <00:12.80>world" into plain text and word
+    /// times. Lines without word stamps come back unchanged.
+    static func words(in body: String) -> (String, [LyricWord]?) {
+        guard body.contains("<") else { return (body.trimmingCharacters(in: .whitespaces), nil) }
+        var words: [LyricWord] = []
+        var plain = ""
+        for piece in body.split(separator: "<", omittingEmptySubsequences: true) {
+            guard let close = piece.firstIndex(of: ">") else { plain += piece; continue }
+            let stamp = piece[..<close].split(separator: ":")
+            let word = piece[piece.index(after: close)...]
+            plain += word
+            let trimmed = word.trimmingCharacters(in: .whitespaces)
+            guard stamp.count == 2, let minutes = Double(stamp[0]), let seconds = Double(stamp[1]),
+                  !trimmed.isEmpty else { continue }
+            words.append(LyricWord(time: minutes * 60 + seconds, text: trimmed))
+        }
+        let text = plain.split(separator: " ").joined(separator: " ")
+        return (text, words.isEmpty ? nil : words)
+    }
+
     private static func parse(_ response: Response) -> [LyricLine] {
         if response.instrumental == true { return [LyricLine(id: 0, time: nil, text: "♪ Instrumental ♪")] }
         if let synced = response.syncedLyrics, !synced.isEmpty {
@@ -138,8 +185,10 @@ actor LyricsService {
                 guard raw.hasPrefix("["), let close = raw.firstIndex(of: "]") else { continue }
                 let stamp = raw[raw.index(after: raw.startIndex)..<close].split(separator: ":")
                 guard stamp.count == 2, let minutes = Double(stamp[0]), let seconds = Double(stamp[1]) else { continue }
-                let text = raw[raw.index(after: close)...].trimmingCharacters(in: .whitespaces)
-                lines.append(LyricLine(id: lines.count, time: minutes * 60 + seconds, text: text.isEmpty ? "♪" : text))
+                let body = String(raw[raw.index(after: close)...])
+                let (text, words) = Self.words(in: body)
+                lines.append(LyricLine(id: lines.count, time: minutes * 60 + seconds,
+                                       text: text.isEmpty ? "♪" : text, words: words))
             }
             if !lines.isEmpty { return lines }
         }
