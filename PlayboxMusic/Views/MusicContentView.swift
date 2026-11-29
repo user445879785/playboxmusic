@@ -19,6 +19,8 @@ struct MusicContentView: View {
     /// tear down and rebuild every page on each step (the dock follows
     /// at once on its own).
     @State private var pageAccent = Appearance.shared.accentHex
+    /// Shown once after the app closed unexpectedly.
+    @State private var crashReport: String?
 
     var body: some View {
         let dockHeight = GlassDock.baseHeight * appearance.dockScale
@@ -61,6 +63,17 @@ struct MusicContentView: View {
             Task { await library.importFiles([url]) }
         }
         .task { await updater.checkAutomatically() }
+        .task {
+            crashReport = CrashLog.unseenReport()
+            await AutoBackup.runIfDue(library)
+        }
+        .alert("Playbox Closed Unexpectedly", isPresented: Binding(get: { crashReport != nil },
+                                                                  set: { if !$0 { crashReport = nil } })) {
+            Button("Copy Report") { UIPasteboard.general.string = crashReport }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text("A report of what happened was saved. Copy it to send to whoever is fixing the app; it's also in Settings › Last Crash.")
+        }
         .task(id: appearance.accentHex) {
             guard appearance.accentHex != pageAccent else { return }
             try? await Task.sleep(for: .milliseconds(400))

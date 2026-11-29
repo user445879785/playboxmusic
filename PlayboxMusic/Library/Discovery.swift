@@ -191,6 +191,13 @@ extension MusicLibrary {
 
     /// Artists you play most, for the radio row.
     func topArtists(limit: Int = 10) -> [(name: String, track: Track)] {
+        if let artistRank { return Array(artistRank.prefix(limit)) }
+        let ranked = rankArtists()
+        artistRank = ranked
+        return Array(ranked.prefix(limit))
+    }
+
+    private func rankArtists() -> [(name: String, track: Track)] {
         var counts: [String: (Int, Track)] = [:]
         for track in tracks {
             guard let artist = meta(for: track)?.artist, !artist.isEmpty else { continue }
@@ -198,6 +205,6 @@ extension MusicLibrary {
             let current = counts[artist] ?? (0, track)
             counts[artist] = (current.0 + weight, current.1)
         }
-        return counts.sorted { $0.value.0 > $1.value.0 }.prefix(limit).map { (name: $0.key, track: $0.value.1) }
+        return counts.sorted { $0.value.0 > $1.value.0 }.prefix(30).map { (name: $0.key, track: $0.value.1) }
     }
 }

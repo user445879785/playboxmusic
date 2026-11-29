@@ -61,6 +61,14 @@ struct MusicAccountView: View {
 
             BackupSection()
 
+            Section {
+                AutoBackupToggle()
+                NavigationLink { StorageView() } label: { Label("Storage", systemImage: "internaldrive") }
+                NavigationLink { SelfCheckView() } label: { Label("Self-Check", systemImage: "stethoscope") }
+            } header: {
+                Text("Upkeep")
+            }
+
             Section("Status") {
                 LabeledContent("Server", value: statusText)
                 if let port = client.listenPort {

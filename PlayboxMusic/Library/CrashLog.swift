@@ -90,6 +90,17 @@ enum CrashLog {
     static func clear() {
         try? FileManager.default.removeItem(at: file)
     }
+
+    private static let promptedKey = "diagnostics.promptedReport"
+
+    /// A report from the last run that hasn't been shown yet, once.
+    static func unseenReport() -> String? {
+        guard let report = lastReport, !report.isEmpty else { return nil }
+        let stamp = String(report.prefix(200))
+        guard UserDefaults.standard.string(forKey: promptedKey) != stamp else { return nil }
+        UserDefaults.standard.set(stamp, forKey: promptedKey)
+        return report
+    }
 }
 
 /// Settings › Diagnostics: the last crash report, ready to copy.

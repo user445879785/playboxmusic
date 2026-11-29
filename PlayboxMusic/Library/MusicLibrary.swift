@@ -121,7 +121,13 @@ final class MusicLibrary: ObservableObject {
     private var albumIndex: [SongGroup]?
     private var artistIndex: [SongGroup]?
 
+    /// Built on first use and dropped with the other indexes.
+    var folderIndex: [String: [(name: String, path: String, count: Int)]] = [:]
+    var artistRank: [(name: String, track: Track)]?
+
     private func dropIndexes() {
+        folderIndex = [:]
+        artistRank = nil
         titleIndex = nil
         keyIndex = nil
         albumIndex = nil
@@ -243,7 +249,41 @@ final class MusicLibrary: ObservableObject {
            let saved = try? JSONDecoder().decode([RulePlaylist].self, from: data) {
             rulePlaylists = saved
         }
+        // Show the songs from last time at once; the scan follows.
+        if let snapshot = Self.loadSnapshot(root: root) {
+            for item in snapshot { keyCache[item.track.url] = item.key }
+            tracks = snapshot.map(\.track)
+            loaded = true
+        }
         reload()
+    }
+
+    // MARK: Launch snapshot
+
+    private static var snapshotURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("library-snapshot.json")
+    }
+
+    private struct SnapshotEntry: Codable {
+        let k: String
+        let t: Double
+    }
+
+    private static func loadSnapshot(root: URL) -> [(track: Track, key: String)]? {
+        guard let data = try? Data(contentsOf: snapshotURL),
+              let entries = try? JSONDecoder().decode([SnapshotEntry].self, from: data), !entries.isEmpty else { return nil }
+        return entries.map { entry in
+            (Track(url: root.appendingPathComponent(entry.k), addedAt: Date(timeIntervalSince1970: entry.t)), entry.k)
+        }
+    }
+
+    private func saveSnapshot() {
+        let entries = tracks.map { SnapshotEntry(k: key(for: $0.url), t: $0.addedAt.timeIntervalSince1970) }
+        let url = Self.snapshotURL
+        disk.async {
+            if let data = try? JSONEncoder().encode(entries) { try? data.write(to: url, options: .atomic) }
+        }
     }
 
     var favouriteTracks: [Track] { tracks.filter(isFavourite) }
@@ -530,7 +570,10 @@ final class MusicLibrary: ObservableObject {
         // Publishing an unchanged list would redraw every screen that shows songs.
         let same = list.count == tracks.count
             && zip(list, tracks).allSatisfy { $0.url == $1.url && $0.addedAt == $1.addedAt }
-        if !same { tracks = list }
+        if !same {
+            tracks = list
+            saveSnapshot()
+        }
         if !loaded { loaded = true }
         fillMissingMeta()
     }
@@ -599,6 +642,7 @@ final class MusicLibrary: ObservableObject {
         saveNow()
         // Take it out of the list straight away; no need to rescan the folder.
         tracks.removeAll { $0 == track }
+        saveSnapshot()
     }
 
     // MARK: Play counts and smart playlists
@@ -1014,6 +1058,13 @@ final class MusicLibrary: ObservableObject {
 
     /// Folders directly inside a folder of the Music folder ("" is the top).
     func subfolders(of path: String) -> [(name: String, path: String, count: Int)] {
+        if let known = folderIndex[path] { return known }
+        let built = buildSubfolders(of: path)
+        folderIndex[path] = built
+        return built
+    }
+
+    private func buildSubfolders(of path: String) -> [(name: String, path: String, count: Int)] {
         let prefix = path.isEmpty ? "" : path + "/"
         var counts: [String: Int] = [:]
         for track in tracks {
