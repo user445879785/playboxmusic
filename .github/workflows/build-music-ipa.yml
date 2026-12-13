@@ -7,6 +7,14 @@ on:
         description: "Release version, for example 1.0.1. Leave blank for automatic versioning."
         required: false
         type: string
+      build:
+        description: "Build number, for example 35. Leave blank to use the run number."
+        required: false
+        type: string
+      notes:
+        description: "Release notes. Leave blank for the automatic text."
+        required: false
+        type: string
   push:
     # Branch builds validate only; releases are created from main.
     branches: [main, 'claude/**']
@@ -40,8 +48,15 @@ jobs:
             echo "Invalid release version: $VERSION"
             exit 1
           fi
+          BUILD="${{ inputs.build }}"
+          if [ -z "$BUILD" ]; then BUILD="${GITHUB_RUN_NUMBER}"; fi
+          if [[ ! "$BUILD" =~ ^[0-9]+$ ]]; then
+            echo "Invalid build number: $BUILD"
+            exit 1
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Resolved release version: $VERSION"
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          echo "Resolved release version: $VERSION ($BUILD)"
 
       - name: Use the newest Xcode (Liquid Glass needs the iOS 26 SDK)
         run: |
@@ -69,9 +84,9 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             MARKETING_VERSION="$VERSION" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
             INFOPLIST_KEY_CFBundleShortVersionString="$VERSION" \
-            INFOPLIST_KEY_CFBundleVersion="${{ github.run_number }}" \
+            INFOPLIST_KEY_CFBundleVersion="$BUILD" \
             build
 
       - name: Package unsigned IPA
@@ -97,12 +112,14 @@ jobs:
         if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
+          if [ -z "${NOTES:-}" ]; then NOTES="Automated Playbox Music iOS build (Soulseek). Version ${VERSION}. Commit: ${GITHUB_SHA}."; fi
           gh release create "music-v${VERSION}" "PlayboxMusic-v${VERSION}.ipa" \
             --target "${GITHUB_SHA}" \
             --title "Playbox Music v${VERSION}" \
-            --notes "Automated Playbox Music iOS build (Soulseek). Version ${VERSION}. Commit: ${GITHUB_SHA}."
+            --notes "$NOTES"
 
       - name: Update stable music release
         if: success() && github.ref == 'refs/heads/main'

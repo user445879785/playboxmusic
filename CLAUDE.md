@@ -11,6 +11,9 @@ A push to `main` builds the IPA and publishes the `music-current` release.
 - Since 2026-11-29 every run fails in seconds: "The job was not started because your account is
   locked due to a billing issue." Until the user fixes GitHub billing, nothing gets built; re-run
   the workflow (workflow_dispatch) once it's fixed.
+- workflow_dispatch takes `version`, `build` and `notes`: for the pending release run it with
+  version 1.0.35, build 35, notes "Dock highlight follows the tab, accent colour on the dock, new app icon."
+  It publishes `music-v1.0.35` and replaces `music-current` (PlayboxMusic-latest.ipa) itself.
 
 ## Notes
 - Liquid Glass (`.glassEffect`) keeps the place and tint it was first drawn with: don't put
