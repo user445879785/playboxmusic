@@ -2,8 +2,8 @@ import SwiftUI
 
 // ==========================================================================
 // The tab dock, after SOMA's (kite-bay-otter-topaz NativeChrome.swift): one
-// capsule of Liquid Glass holding every tab, and a glass bubble under the
-// selected tab that springs between them (0.45 s, damping 0.72, like SOMA).
+// capsule of Liquid Glass holding every tab, and an accent bubble under the
+// selected tab that springs between them.
 // Built in SwiftUI so taps drive the pages directly, every tab gets an equal
 // share of the width, and the bubble fills its tab exactly.
 // Real Liquid Glass (.glassEffect) on iOS 26+, a material blur before.
@@ -103,26 +103,14 @@ struct GlassDock: View {
         .animation(.snappy, value: tab.badge)
     }
 
-    /// The bubble under the selected tab: interactive, accent-tinted glass.
-    @ViewBuilder
+    /// The bubble under the selected tab. Drawn as a plain accent capsule,
+    /// not Liquid Glass: a glass bubble keeps the place and tint it was first
+    /// drawn with, so on iOS 26 it stayed under the first tab and in the old
+    /// colour after a tab or accent change.
     private var pill: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !reduceTransparency {
-            Capsule()
-                .fill(.clear)
-                .glassEffect(.regular.tint(accent.opacity(0.55)).interactive(), in: .capsule)
-        } else {
-            fallbackPill
-        }
-        #else
-        fallbackPill
-        #endif
-    }
-
-    private var fallbackPill: some View {
         Capsule()
-            .fill(accent.opacity(0.26))
-            .overlay(Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 1))
+            .fill(accent.opacity(0.24))
+            .overlay(Capsule().strokeBorder(accent.opacity(0.45), lineWidth: 1))
     }
 
     /// The dock's glass. Below the middle it fills in towards solid; above
@@ -137,9 +125,10 @@ struct GlassDock: View {
             if #available(iOS 26.0, *), !reduceTransparency {
                 Capsule()
                     .fill(.clear)
-                    // The whole dock takes a faint wash of the accent colour.
-                    .glassEffect((transparency > 0.75 ? Glass.clear : Glass.regular).tint(accent.opacity(0.22)),
-                                 in: .capsule)
+                    // Untinted: glass keeps the tint it was first drawn with.
+                    // The accent wash is the plain fill below, which
+                    // follows Settings › Appearance at once.
+                    .glassEffect(transparency > 0.75 ? Glass.clear : Glass.regular, in: .capsule)
             } else {
                 Capsule().fill(.ultraThinMaterial)
             }
@@ -147,8 +136,8 @@ struct GlassDock: View {
             Capsule().fill(.ultraThinMaterial)
             #endif
             Capsule().fill(Color.black.opacity(solid * 0.92))
-            Capsule().fill(accent.opacity(0.07))
-            Capsule().strokeBorder(accent.opacity(0.22), lineWidth: 1)
+            Capsule().fill(accent.opacity(0.12))
+            Capsule().strokeBorder(accent.opacity(0.35), lineWidth: 1)
         }
     }
 }
